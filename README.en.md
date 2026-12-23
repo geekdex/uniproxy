@@ -16,11 +16,11 @@
 
 ## Key Features
 
-- **Minimal Intrusion**: Does not modify core system files, hijack package managers, write logs to disk, or lock you into a fixed install path (copy the files to install; disable autostart and remove the directory to uninstall cleanly with zero residue). Routes traffic strictly through isolated firewall chains, cleans up rules in `<0.1s` on stop or abnormal exit, and defaults to transparent proxy **disabled** on restart.
-- **Preserves Hardware Offloading**: Automatically detects LAN bridges/interfaces (`br0`, `br-lan`, etc.) on routers and intercepts only DNS and rule-matched Fake-IP / CIDR traffic. **Direct traffic stays 100% on hardware NPU / FFE forwarding**.
-- **Works Out of the Box on Generic Linux**: No `br0` required on desktops or servers—automatically uses `OUTPUT` + `SO_MARK` loopback-free interception, natively supporting both `nftables` (e.g. Debian 13) and `iptables`.
-- **Minimal Exposed Ports**: Focused on transparent routing by default; `:2334` (HTTP/SOCKS5 mixed proxy) is **disabled by default** and can be toggled on demand from the web dashboard.
-- **Rich Protocols & Modern Web UI**: Standalone pure-Rust protocol stack (not a sing-box wrapper) supporting **VLESS** (Reality / Encryption / Vision / WS / TLS), **Trojan**, **Shadowsocks** (`aes-128-gcm` / `aes-256-gcm` / `chacha20-ietf-poly1305` + `simple-obfs` HTTP), **Hysteria2**, **WireGuard** (pure-Rust Noise_IKpsk2 user-space IPv4 tunnel, zero extra dependencies), **OpenVPN** (user-space IPv4 tunnel), **SOCKS5**, and **HTTP / HTTPS** (TLS-encrypted `CONNECT`). Includes a built-in Web console (`:9090`, default password `admin`) with a unified **Import Node** menu (compatible with Sing-box outbound JSON fields, Clash YAML/JSON, share URIs, and Base64; HTTPS / WireGuard / OpenVPN configs are parsed locally in the browser before upload), resource charts, in-browser 5-minute log cache, subscriptions, and latency testing.
+- **Ultra-Lightweight**: Single static pure-Rust binary (~2.9 MB, ~2–3 MB RAM), zero external core or `systemd` dependency. Tunnel protocols release resources automatically when idle and reconnect silently on demand.
+- **Minimal Intrusion**: No system file edits, no disk logs, no fixed install path—copy to install, delete to uninstall. Firewall rules are cleaned up in `<0.1s` on stop or crash, and transparent proxy defaults to **off** on restart.
+- **Preserves Hardware Offloading**: Only rule-matched traffic enters userspace on routers; **direct traffic stays 100% on NPU / FFE hardware forwarding**. Generic Linux automatically uses `OUTPUT` + `SO_MARK` with `nftables` / `iptables`.
+- **Native Protocol Stack**: Pure-Rust support for **VLESS**, **Trojan**, **Shadowsocks**, **Hysteria2**, **WireGuard**, **OpenVPN**, **SOCKS5**, and **HTTP / HTTPS**.
+- **Built-in Web Console**: Manage rules, subscriptions, and latency tests at `:9090` (default password `admin`). The `:2334` mixed proxy is **off by default** and toggled on demand.
 
 ---
 

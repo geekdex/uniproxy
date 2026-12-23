@@ -16,11 +16,11 @@
 
 ## 核心特性
 
-- **最低入侵**：不修改系统核心文件、不劫持系统包管理、不写任何磁盘日志、不限定安装目录（拷贝文件即安装，关闭自启并删目录即彻底卸载，零残留）；仅通过独立防火墙链按需分流，停止或异常退出 `<0.1s` 自动清理规则，重启默认关闭透明代理，绝不破坏原厂网络环境。
-- **不伤硬件加速**：路由器上自动识别 LAN 网桥/网卡（`br0`、`br-lan` 等），仅劫持 DNS 与规则命中的 Fake-IP / CIDR 流量；**直连流量 100% 走原厂 NPU / FFE 硬件转发**。
-- **通用 Linux 即放即用**：单机桌面或服务器无需 `br0`，自动走 `OUTPUT` + `SO_MARK` 本机出口劫持，原生兼容 `nftables`（Debian 13 等）与 `iptables`。
-- **精简端口暴露**：默认专注全局透明代理，`:2334`（HTTP/SOCKS5 混合代理）**默认关闭**，可在 Web 后台顶部按需一键启停。
-- **全协议 & 现代化面板**：独立纯 Rust 协议栈（非 sing-box 内核），支持 **VLESS**（Reality / Encryption / Vision / WS / TLS）、**Trojan**、**Shadowsocks**（`aes-128-gcm` / `aes-256-gcm` / `chacha20-ietf-poly1305` + `simple-obfs` HTTP）、**Hysteria2**、**WireGuard**（纯 Rust Noise_IKpsk2 用户态 IPv4 隧道，零额外依赖）、**OpenVPN**（用户态 IPv4 隧道）、**SOCKS5**、**HTTP / HTTPS**（TLS 加密 `CONNECT`）；内置 Web 控制台（`:9090`，默认密码 `admin`），支持统一的「导入节点」菜单（兼容 Sing-box 节点格式、Clash、分享链接、Base64；HTTPS / WireGuard / OpenVPN 支持浏览器本地解析后直接导入）、资源曲线、浏览器本地 5 分钟日志缓存、订阅与延迟测速。
+- **极致轻量**：纯 Rust 静态单文件（~2.9 MB，内存 ~2–3 MB），无外部内核与 `systemd` 依赖；隧道类协议空闲自动释放资源，按需静默连接。
+- **最低入侵**：不改系统文件、不写磁盘日志、不限安装目录，拷贝即装、删目录即卸；停止或异常退出 `<0.1s` 自动清理防火墙规则，重启默认关闭透明代理。
+- **不伤硬件加速**：路由器仅劫持命中规则的流量，**直连流量 100% 走原厂 NPU / FFE 硬件转发**；普通 Linux 自动适配 `nftables` / `iptables`（`OUTPUT` + `SO_MARK`）。
+- **原生全协议**：独立纯 Rust 协议栈，支持 **VLESS**、**Trojan**、**Shadowsocks**、**Hysteria2**、**WireGuard**、**OpenVPN**、**SOCKS5**、**HTTP / HTTPS**。
+- **开箱即用**：内置 Web 控制台（`:9090`，默认密码 `admin`），支持域名 / IP 分流、节点订阅与测速；`:2334` 混合代理默认关闭，按需启停。
 
 ---
 
