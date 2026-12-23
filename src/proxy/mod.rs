@@ -3745,7 +3745,12 @@ mod tests {
         groups[0].enabled = true;
         st.rules.set_groups(groups);
 
+        // When both proxies are disabled, urltest still follows group config, while idle tunnels are not kept
         assert!(is_outbound_group_in_use(&st, "G-OVPN"));
+        assert!(collect_referenced_tunnel_keys(&st).0.is_empty());
+
+        // When data plane is active, ovpn keep keys include the enabled domain group
+        st.tproxy_enabled.store(true, Ordering::Relaxed);
         assert_eq!(collect_referenced_tunnel_keys(&st).0.len(), 1);
     }
 
