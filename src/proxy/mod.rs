@@ -288,7 +288,7 @@ impl AppState {
             subscriptions: RwLock::new(norm_subs),
             active_node_tag: RwLock::new(active_tag),
             admin_password_hash: RwLock::new(admin_password_hash),
-            speedtest_target: RwLock::new("google".to_string()),
+            speedtest_target: RwLock::new("gstatic".to_string()),
             ip_preference: RwLock::new(IpPreference::default()),
             auth_sessions: RwLock::new(VecDeque::with_capacity(16)),
             prev_cpu_stat: Mutex::new(None),
@@ -3739,7 +3739,7 @@ mod tests {
             effective_group_speedtest_target(&g, "cloudflare"),
             "cloudflare"
         );
-        assert_eq!(effective_group_speedtest_target(&g, "anything"), "google");
+        assert_eq!(effective_group_speedtest_target(&g, "anything"), "gstatic");
 
         g.group_mode = "static".into();
         g.speedtest_target = "cloudflare".into();

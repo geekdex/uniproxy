@@ -404,32 +404,38 @@ mod tests {
 
         assert!(render_page("/nonexistent").is_none());
 
+        let speedtest_labels = [
+            "Gstatic (http://www.gstatic.com/generate_204)",
+            "Google (https://www.google.com/generate_204)",
+            "Cloudflare (http://cp.cloudflare.com/generate_204)",
+            "Microsoft Edge (http://edge-http.microsoft.com/captiveportal/generate_204)",
+            "Android Connectivity (https://connectivitycheck.android.com/generate_204)",
+        ];
+
         let nodes_html = render_page("/nodes").expect("nodes must render");
-        let g_pos = nodes_html
-            .find("Google (https://www.google.com/generate_204)")
-            .expect("nodes missing google speedtest");
-        let gs_pos = nodes_html
-            .find("Gstatic (http://www.gstatic.com/generate_204)")
-            .expect("nodes missing gstatic speedtest");
-        let cf_pos = nodes_html
-            .find("Cloudflare (http://cp.cloudflare.com/generate_204)")
-            .expect("nodes missing cloudflare speedtest");
-        assert!(g_pos < gs_pos && gs_pos < cf_pos);
+        let node_positions: Vec<usize> = speedtest_labels
+            .iter()
+            .map(|label| {
+                nodes_html
+                    .find(label)
+                    .unwrap_or_else(|| panic!("nodes missing speedtest target: {}", label))
+            })
+            .collect();
+        assert!(node_positions.windows(2).all(|w| w[0] < w[1]));
         assert!(nodes_html.contains("id=\"node-pager\""));
         assert!(nodes_html.contains("id=\"btn-test-selected\""));
 
         let og_html = render_page("/outbound-groups").expect("outbound-groups must render");
         assert!(og_html.contains("id=\"og-dyn-speedtest\""));
-        let og_g_pos = og_html
-            .find("Google (https://www.google.com/generate_204)")
-            .expect("og missing google speedtest");
-        let og_gs_pos = og_html
-            .find("Gstatic (http://www.gstatic.com/generate_204)")
-            .expect("og missing gstatic speedtest");
-        let og_cf_pos = og_html
-            .find("Cloudflare (http://cp.cloudflare.com/generate_204)")
-            .expect("og missing cloudflare speedtest");
-        assert!(og_g_pos < og_gs_pos && og_gs_pos < og_cf_pos);
+        let og_positions: Vec<usize> = speedtest_labels
+            .iter()
+            .map(|label| {
+                og_html
+                    .find(label)
+                    .unwrap_or_else(|| panic!("og missing speedtest target: {}", label))
+            })
+            .collect();
+        assert!(og_positions.windows(2).all(|w| w[0] < w[1]));
         assert!(og_html.contains("id=\"og-view-card-btn\""));
         assert!(og_html.contains("id=\"og-view-list-btn\""));
         assert!(og_html.contains("id=\"og-pager\""));

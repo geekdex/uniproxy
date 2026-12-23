@@ -412,15 +412,19 @@ impl ProxyStream {
     }
 }
 
-/// Normalize a speedtest target identifier to one of `"google"`, `"gstatic"`, or `"cloudflare"`.
+/// Normalize a speedtest target identifier to one of `"gstatic"`, `"google"`, `"cloudflare"`, `"microsoft"`, or `"android"`.
 pub fn normalize_speedtest_target(raw: &str) -> &'static str {
     let s = raw.trim();
-    if s.eq_ignore_ascii_case("cloudflare") {
-        "cloudflare"
-    } else if s.eq_ignore_ascii_case("gstatic") {
-        "gstatic"
-    } else {
+    if s.eq_ignore_ascii_case("google") {
         "google"
+    } else if s.eq_ignore_ascii_case("cloudflare") {
+        "cloudflare"
+    } else if s.eq_ignore_ascii_case("microsoft") {
+        "microsoft"
+    } else if s.eq_ignore_ascii_case("android") {
+        "android"
+    } else {
+        "gstatic"
     }
 }
 
@@ -434,23 +438,35 @@ struct SpeedtestTargetSpec {
 
 fn speedtest_target_spec(target_id: &str) -> SpeedtestTargetSpec {
     match normalize_speedtest_target(target_id) {
+        "google" => SpeedtestTargetSpec {
+            host: "www.google.com",
+            port: 443,
+            use_tls: true,
+            req: b"GET /generate_204 HTTP/1.1\r\nHost: www.google.com\r\nConnection: close\r\n\r\n",
+        },
         "cloudflare" => SpeedtestTargetSpec {
             host: "cp.cloudflare.com",
             port: 80,
             use_tls: false,
             req: b"GET /generate_204 HTTP/1.1\r\nHost: cp.cloudflare.com\r\nConnection: close\r\n\r\n",
         },
-        "gstatic" => SpeedtestTargetSpec {
+        "microsoft" => SpeedtestTargetSpec {
+            host: "edge-http.microsoft.com",
+            port: 80,
+            use_tls: false,
+            req: b"GET /captiveportal/generate_204 HTTP/1.1\r\nHost: edge-http.microsoft.com\r\nConnection: close\r\n\r\n",
+        },
+        "android" => SpeedtestTargetSpec {
+            host: "connectivitycheck.android.com",
+            port: 443,
+            use_tls: true,
+            req: b"GET /generate_204 HTTP/1.1\r\nHost: connectivitycheck.android.com\r\nConnection: close\r\n\r\n",
+        },
+        _ => SpeedtestTargetSpec {
             host: "www.gstatic.com",
             port: 80,
             use_tls: false,
             req: b"GET /generate_204 HTTP/1.1\r\nHost: www.gstatic.com\r\nConnection: close\r\n\r\n",
-        },
-        _ => SpeedtestTargetSpec {
-            host: "www.google.com",
-            port: 443,
-            use_tls: true,
-            req: b"GET /generate_204 HTTP/1.1\r\nHost: www.google.com\r\nConnection: close\r\n\r\n",
         },
     }
 }
@@ -719,25 +735,21 @@ mod tests {
 
     #[test]
     fn test_normalize_speedtest_target() {
-        assert_eq!(normalize_speedtest_target("google"), "google");
-        assert_eq!(normalize_speedtest_target(" GOOGLE "), "google");
         assert_eq!(normalize_speedtest_target("gstatic"), "gstatic");
         assert_eq!(normalize_speedtest_target(" GSTATIC "), "gstatic");
+        assert_eq!(normalize_speedtest_target("google"), "google");
+        assert_eq!(normalize_speedtest_target(" GOOGLE "), "google");
         assert_eq!(normalize_speedtest_target("cloudflare"), "cloudflare");
         assert_eq!(normalize_speedtest_target(" CLOUDFLARE "), "cloudflare");
-        assert_eq!(normalize_speedtest_target("anything"), "google");
+        assert_eq!(normalize_speedtest_target("microsoft"), "microsoft");
+        assert_eq!(normalize_speedtest_target(" MICROSOFT "), "microsoft");
+        assert_eq!(normalize_speedtest_target("android"), "android");
+        assert_eq!(normalize_speedtest_target(" ANDROID "), "android");
+        assert_eq!(normalize_speedtest_target("anything"), "gstatic");
     }
 
     #[test]
     fn test_speedtest_target_spec() {
-        let g = speedtest_target_spec("google");
-        assert_eq!(g.host, "www.google.com");
-        assert_eq!(g.port, 443);
-        assert!(g.use_tls);
-        assert!(std::str::from_utf8(g.req)
-            .unwrap()
-            .contains("Host: www.google.com"));
-
         let gs = speedtest_target_spec("gstatic");
         assert_eq!(gs.host, "www.gstatic.com");
         assert_eq!(gs.port, 80);
@@ -746,6 +758,14 @@ mod tests {
             .unwrap()
             .contains("Host: www.gstatic.com"));
 
+        let g = speedtest_target_spec("google");
+        assert_eq!(g.host, "www.google.com");
+        assert_eq!(g.port, 443);
+        assert!(g.use_tls);
+        assert!(std::str::from_utf8(g.req)
+            .unwrap()
+            .contains("Host: www.google.com"));
+
         let cf = speedtest_target_spec("cloudflare");
         assert_eq!(cf.host, "cp.cloudflare.com");
         assert_eq!(cf.port, 80);
@@ -753,6 +773,22 @@ mod tests {
         assert!(std::str::from_utf8(cf.req)
             .unwrap()
             .contains("Host: cp.cloudflare.com"));
+
+        let ms = speedtest_target_spec("microsoft");
+        assert_eq!(ms.host, "edge-http.microsoft.com");
+        assert_eq!(ms.port, 80);
+        assert!(!ms.use_tls);
+        let ms_req = std::str::from_utf8(ms.req).unwrap();
+        assert!(ms_req.starts_with("GET /captiveportal/generate_204 HTTP/1.1"));
+        assert!(ms_req.contains("Host: edge-http.microsoft.com"));
+
+        let ad = speedtest_target_spec("android");
+        assert_eq!(ad.host, "connectivitycheck.android.com");
+        assert_eq!(ad.port, 443);
+        assert!(ad.use_tls);
+        assert!(std::str::from_utf8(ad.req)
+            .unwrap()
+            .contains("Host: connectivitycheck.android.com"));
     }
 
     #[tokio::test]

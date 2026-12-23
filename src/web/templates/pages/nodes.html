@@ -51,10 +51,12 @@
         <option value="auto">IP: 自动竞速</option>
         <option value="prefer_v6">IP: 优先 IPv6</option>
       </select>
-      <select id="speedtest-target-sel" class="toolbar-select" onchange="onSpeedtestTargetChange(this.value)" title="选择延迟测速目标站">
-        <option value="google" title="Google (https://www.google.com/generate_204)">测速源: Google</option>
-        <option value="gstatic" title="Gstatic (http://www.gstatic.com/generate_204)">测速源: Gstatic</option>
-        <option value="cloudflare" title="Cloudflare (http://cp.cloudflare.com/generate_204)">测速源: Cloudflare</option>
+      <select id="speedtest-target-sel" class="toolbar-select toolbar-select-speedtest" onchange="onSpeedtestTargetChange(this.value)" title="Gstatic (http://www.gstatic.com/generate_204)">
+        <option value="gstatic">Gstatic (http://www.gstatic.com/generate_204)</option>
+        <option value="google">Google (https://www.google.com/generate_204)</option>
+        <option value="cloudflare">Cloudflare (http://cp.cloudflare.com/generate_204)</option>
+        <option value="microsoft">Microsoft Edge (http://edge-http.microsoft.com/captiveportal/generate_204)</option>
+        <option value="android">Android Connectivity (https://connectivitycheck.android.com/generate_204)</option>
       </select>
       <div class="seg-group" role="group" aria-label="视图切换">
         <button type="button" class="seg-btn active" id="node-view-card-btn" onclick="setNodeViewMode('card')">卡片</button>

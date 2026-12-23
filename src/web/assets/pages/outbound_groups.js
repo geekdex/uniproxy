@@ -16,9 +16,11 @@ function setOgPageSize(sz) {
   renderOutboundGroups(STATE);
 }
 function describeOgSpeedtest(val) {
-  if (val === 'cloudflare') return 'Cloudflare (http://cp.cloudflare.com/generate_204)';
   if (val === 'gstatic') return 'Gstatic (http://www.gstatic.com/generate_204)';
   if (val === 'google') return 'Google (https://www.google.com/generate_204)';
+  if (val === 'cloudflare') return 'Cloudflare (http://cp.cloudflare.com/generate_204)';
+  if (val === 'microsoft') return 'Microsoft Edge (http://edge-http.microsoft.com/captiveportal/generate_204)';
+  if (val === 'android') return 'Android Connectivity (https://connectivitycheck.android.com/generate_204)';
   return '跟随全局测速源';
 }
 

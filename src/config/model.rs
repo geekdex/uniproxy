@@ -49,7 +49,7 @@ fn default_dyn_update_trigger() -> String {
 }
 
 fn default_speedtest_target() -> String {
-    "google".to_string()
+    "gstatic".to_string()
 }
 
 fn default_dg_fallback() -> String {
@@ -628,7 +628,7 @@ pub struct OutboundGroup {
     /// Subscription ID when dyn_update_trigger == "specific_sub"
     #[serde(default)]
     pub dyn_trigger_sub_id: String,
-    /// Optional speedtest target override for dynamic groups: "" (follow global) | "google" | "gstatic" | "cloudflare"
+    /// Optional speedtest target override for dynamic groups: "" (follow global) | "gstatic" | "google" | "cloudflare" | "microsoft" | "android"
     #[serde(default)]
     pub speedtest_target: String,
     /// "interval" | "daily"
@@ -1678,8 +1678,16 @@ mod tests {
 
         let mut dyn_unknown = parsed.clone();
         dyn_unknown.speedtest_target = "custom".into();
-        let norm_google = normalize_outbound_group(dyn_unknown);
-        assert_eq!(norm_google.speedtest_target, "google");
+        let norm_default = normalize_outbound_group(dyn_unknown);
+        assert_eq!(norm_default.speedtest_target, "gstatic");
+
+        let mut dyn_ms = parsed.clone();
+        dyn_ms.speedtest_target = " MICROSOFT ".into();
+        assert_eq!(normalize_outbound_group(dyn_ms).speedtest_target, "microsoft");
+
+        let mut dyn_ad = parsed.clone();
+        dyn_ad.speedtest_target = " ANDROID ".into();
+        assert_eq!(normalize_outbound_group(dyn_ad).speedtest_target, "android");
 
         let mut static_grp = parsed;
         static_grp.group_mode = "static".into();

@@ -93,15 +93,22 @@ function ipPrefSelectHtml(n) {
     <option value="prefer_v6" ${cur === 'prefer_v6' ? 'selected' : ''}>IP: 优先 v6</option>
   </select>`;
 }
+const SPEEDTEST_TARGETS = {
+  gstatic: 'Gstatic (http://www.gstatic.com/generate_204)',
+  google: 'Google (https://www.google.com/generate_204)',
+  cloudflare: 'Cloudflare (http://cp.cloudflare.com/generate_204)',
+  microsoft: 'Microsoft Edge (http://edge-http.microsoft.com/captiveportal/generate_204)',
+  android: 'Android Connectivity (https://connectivitycheck.android.com/generate_204)',
+};
 function describeSpeedtestTarget(val) {
-  if (val === 'cloudflare') return 'Cloudflare (http://cp.cloudflare.com/generate_204)';
-  if (val === 'gstatic') return 'Gstatic (http://www.gstatic.com/generate_204)';
-  return 'Google (https://www.google.com/generate_204)';
+  return SPEEDTEST_TARGETS[val] || SPEEDTEST_TARGETS.gstatic;
 }
 async function onSpeedtestTargetChange(val) {
   try {
     await api('/api/speedtest-target', {method:'POST', body: JSON.stringify({target: val})});
     STATE.speedtest_target = val;
+    const targetSel = document.getElementById('speedtest-target-sel');
+    if (targetSel) targetSel.title = describeSpeedtestTarget(val);
     toast('测速目标站已切换为 ' + describeSpeedtestTarget(val));
   } catch (e) { toast(e.message, 'err'); }
 }
@@ -112,7 +119,9 @@ function syncNodeToolbar(s) {
   }
   const targetSel = document.getElementById('speedtest-target-sel');
   if (targetSel && document.activeElement !== targetSel) {
-    targetSel.value = ['google', 'gstatic', 'cloudflare'].includes(s.speedtest_target) ? s.speedtest_target : 'google';
+    const targetVal = Object.prototype.hasOwnProperty.call(SPEEDTEST_TARGETS, s.speedtest_target) ? s.speedtest_target : 'gstatic';
+    targetSel.value = targetVal;
+    targetSel.title = describeSpeedtestTarget(targetVal);
   }
   syncViewModeBtns('node-view-card-btn', 'node-view-list-btn', NODE_VIEW_MODE);
 
