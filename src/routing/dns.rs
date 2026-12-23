@@ -10,6 +10,8 @@ const QTYPE_AAAA: u16 = 28;
 const QTYPE_SVCB: u16 = 64;
 const QTYPE_HTTPS: u16 = 65;
 const QCLASS_IN: u16 = 1;
+const DNS_PACKET_BUF_SIZE: usize = 4096;
+const DNS_UPSTREAM_TIMEOUT: Duration = Duration::from_millis(1500);
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct DnsQuestion {
@@ -119,6 +121,33 @@ pub fn build_nodata_response(req: &[u8], q: &DnsQuestion) -> Vec<u8> {
     resp
 }
 
+/// Forward a raw DNS query to `upstreams` in order, returning the first valid response.
+/// Each upstream gets `per_upstream_timeout`; late replies from a previous upstream are ignored.
+async fn forward_dns_query(
+    req: &[u8],
+    upstreams: &[SocketAddr],
+    per_upstream_timeout: Duration,
+) -> Option<Vec<u8>> {
+    let up = crate::sys::bind_udp_marked("0.0.0.0:0".parse().unwrap())
+        .await
+        .ok()?;
+    let mut rbuf = [0u8; DNS_PACKET_BUF_SIZE];
+    for &target in upstreams {
+        if up.send_to(req, target).await.is_err() {
+            continue;
+        }
+        let deadline = tokio::time::Instant::now() + per_upstream_timeout;
+        loop {
+            match tokio::time::timeout_at(deadline, up.recv_from(&mut rbuf)).await {
+                Ok(Ok((rn, from))) if from == target => return Some(rbuf[..rn].to_vec()),
+                Ok(Ok(_)) => continue,
+                Ok(Err(_)) | Err(_) => break,
+            }
+        }
+    }
+    None
+}
+
 pub async fn run_dns_server(
     sock: UdpSocket,
     upstream_addr: SocketAddr,
@@ -129,14 +158,15 @@ pub async fn run_dns_server(
 ) -> std::io::Result<()> {
     let listen_addr = sock.local_addr()?;
     let sock = Arc::new(sock);
+    let mut current_upstreams: Arc<[SocketAddr]> =
+        Arc::from(crate::sys::build_dns_upstream_list(upstream_addr, &[]));
     eprintln!(
-        "[dns] listening on {} (upstream: {}, auto_host_dns: {})",
-        listen_addr, upstream_addr, auto_host_dns
+        "[dns] listening on {} (upstreams: {:?}, auto_host_dns: {})",
+        listen_addr, current_upstreams, auto_host_dns
     );
 
-    let mut current_upstream = upstream_addr;
     let mut last_resolv_refresh = Instant::now();
-    let mut buf = [0u8; 2048];
+    let mut buf = [0u8; DNS_PACKET_BUF_SIZE];
     loop {
         let (n, peer) = match sock.recv_from(&mut buf).await {
             Ok(v) => v,
@@ -174,26 +204,22 @@ pub async fn run_dns_server(
             }
         }
 
-        // DIRECT: forward transparently to upstream DNS (stock dnsmasq or host resolv.conf)
+        // DIRECT: forward transparently to upstream DNS with fallback
         if auto_host_dns && last_resolv_refresh.elapsed() >= Duration::from_secs(5) {
             last_resolv_refresh = Instant::now();
-            if let Some(host_dns) = crate::sys::read_host_resolv_ipv4_dns() {
-                current_upstream = host_dns;
+            let host_list = crate::sys::read_host_resolv_ipv4_dns_list();
+            if let Some((&first, rest)) = host_list.split_first() {
+                current_upstreams = Arc::from(crate::sys::build_dns_upstream_list(first, rest));
             }
         }
-        let target_upstream = current_upstream;
+        let target_upstreams = Arc::clone(&current_upstreams);
         let req = req_slice.to_vec();
         let sock_clone = Arc::clone(&sock);
         tokio::spawn(async move {
-            if let Ok(up) = crate::sys::bind_udp_marked("0.0.0.0:0".parse().unwrap()).await {
-                if up.send_to(&req, target_upstream).await.is_ok() {
-                    let mut rbuf = [0u8; 2048];
-                    if let Ok(Ok((rn, _))) =
-                        tokio::time::timeout(Duration::from_secs(3), up.recv_from(&mut rbuf)).await
-                    {
-                        let _ = sock_clone.send_to(&rbuf[..rn], peer).await;
-                    }
-                }
+            if let Some(resp) =
+                forward_dns_query(&req, &target_upstreams, DNS_UPSTREAM_TIMEOUT).await
+            {
+                let _ = sock_clone.send_to(&resp, peer).await;
             }
         });
     }
@@ -287,6 +313,78 @@ mod tests {
             assert_eq!(&buf[0..2], &[0xcc + idx as u8, 0xdd]);
             assert_eq!(&buf[6..8], &[0x00, 0x00]);
         }
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn test_forward_dns_query_falls_back_on_timeout() {
+        let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let silent_addr = silent.local_addr().unwrap();
+
+        let backup = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let backup_addr = backup.local_addr().unwrap();
+        let backup_task = tokio::spawn(async move {
+            let mut buf = [0u8; 512];
+            if let Ok((n, from)) = backup.recv_from(&mut buf).await {
+                let mut resp = buf[..n].to_vec();
+                resp[2] |= 0x80; // set QR bit
+                let _ = backup.send_to(&resp, from).await;
+            }
+        });
+
+        let query = vec![
+            0x01, 0x02, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 7, b'e', b'x',
+            b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0, 0x00, 0x01, 0x00, 0x01,
+        ];
+        let resp = forward_dns_query(
+            &query,
+            &[silent_addr, backup_addr],
+            Duration::from_millis(120),
+        )
+        .await
+        .expect("should fall back to backup upstream");
+        assert_eq!(&resp[0..2], &[0x01, 0x02]);
+        assert_eq!(resp[2] & 0x80, 0x80);
+
+        backup_task.abort();
+    }
+
+    #[tokio::test]
+    async fn test_forward_dns_query_all_timeout_returns_none() {
+        let s1 = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let s2 = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let query = [0x03u8; 16];
+        let resp = forward_dns_query(
+            &query,
+            &[s1.local_addr().unwrap(), s2.local_addr().unwrap()],
+            Duration::from_millis(60),
+        )
+        .await;
+        assert!(resp.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_forward_dns_query_large_response_not_truncated() {
+        let upstream = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = upstream.local_addr().unwrap();
+        let expected_len = 3500usize;
+        let srv = tokio::spawn(async move {
+            let mut buf = [0u8; 512];
+            if let Ok((_, from)) = upstream.recv_from(&mut buf).await {
+                let mut large = vec![0xabu8; expected_len];
+                large[0] = buf[0];
+                large[1] = buf[1];
+                let _ = upstream.send_to(&large, from).await;
+            }
+        });
+
+        let query = [0x55u8, 0x66, 0x01, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0];
+        let resp = forward_dns_query(&query, &[upstream_addr], Duration::from_secs(1))
+            .await
+            .expect("should receive large response");
+        assert_eq!(resp.len(), expected_len);
+        assert_eq!(&resp[0..2], &[0x55, 0x66]);
 
         srv.abort();
     }

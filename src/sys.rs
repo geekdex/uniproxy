@@ -283,23 +283,64 @@ pub fn detect_tproxy_lan_if(cli_lan_if: Option<&str>) -> Option<String> {
 
 pub const DEFAULT_DNS_UPSTREAM: &str = "119.29.29.29:53";
 
-/// Read the first non-loopback IPv4 nameserver from the host's resolv.conf files.
-pub fn read_host_resolv_ipv4_dns() -> Option<SocketAddr> {
-    for resolv_path in ["/etc/resolv.conf", "/run/systemd/resolve/resolv.conf"] {
-        if let Ok(content) = std::fs::read_to_string(resolv_path) {
-            for line in content.lines() {
-                let line = line.split('#').next().unwrap_or("").trim();
-                if let Some(rest) = line.strip_prefix("nameserver") {
-                    if let Ok(ip) = rest.trim().parse::<IpAddr>() {
-                        if !ip.is_loopback() && ip.is_ipv4() {
-                            return Some(SocketAddr::new(ip, 53));
-                        }
+/// Public fallback DNS upstreams appended after the primary/host upstream(s).
+pub const FALLBACK_DNS_UPSTREAMS: [&str; 2] = ["223.5.5.5:53", "114.114.114.114:53"];
+
+/// Parse all non-loopback IPv4 nameservers from resolv.conf content, preserving order and deduplicating.
+pub fn parse_resolv_conf_ipv4_dns_list(content: &str) -> Vec<SocketAddr> {
+    let mut servers = Vec::new();
+    for line in content.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if let Some(rest) = line.strip_prefix("nameserver") {
+            if let Ok(ip) = rest.trim().parse::<IpAddr>() {
+                if !ip.is_loopback() && ip.is_ipv4() {
+                    let addr = SocketAddr::new(ip, 53);
+                    if !servers.contains(&addr) {
+                        servers.push(addr);
                     }
                 }
             }
         }
     }
-    None
+    servers
+}
+
+/// Read all non-loopback IPv4 nameservers from the host's resolv.conf files.
+pub fn read_host_resolv_ipv4_dns_list() -> Vec<SocketAddr> {
+    for resolv_path in ["/etc/resolv.conf", "/run/systemd/resolve/resolv.conf"] {
+        if let Ok(content) = std::fs::read_to_string(resolv_path) {
+            let servers = parse_resolv_conf_ipv4_dns_list(&content);
+            if !servers.is_empty() {
+                return servers;
+            }
+        }
+    }
+    Vec::new()
+}
+
+/// Read the first non-loopback IPv4 nameserver from the host's resolv.conf files.
+pub fn read_host_resolv_ipv4_dns() -> Option<SocketAddr> {
+    read_host_resolv_ipv4_dns_list().into_iter().next()
+}
+
+/// Build an ordered, deduplicated DNS upstream list:
+/// primary -> extras (e.g. secondary host resolv.conf entries) -> built-in public fallbacks.
+pub fn build_dns_upstream_list(primary: SocketAddr, extras: &[SocketAddr]) -> Vec<SocketAddr> {
+    let mut list = Vec::with_capacity(1 + extras.len() + FALLBACK_DNS_UPSTREAMS.len());
+    list.push(primary);
+    for &addr in extras {
+        if !list.contains(&addr) {
+            list.push(addr);
+        }
+    }
+    for raw in FALLBACK_DNS_UPSTREAMS {
+        if let Ok(addr) = raw.parse::<SocketAddr>() {
+            if !list.contains(&addr) {
+                list.push(addr);
+            }
+        }
+    }
+    list
 }
 
 /// Choose a safe DNS upstream address.
@@ -1743,6 +1784,53 @@ mod tests {
         assert_eq!(
             resolve_safe_dns_upstream(DEFAULT_DNS_UPSTREAM, false),
             DEFAULT_DNS_UPSTREAM.parse::<SocketAddr>().unwrap()
+        );
+    }
+
+    #[test]
+    fn test_parse_resolv_conf_ipv4_dns_list() {
+        let content = r#"
+# comment
+nameserver 127.0.0.53
+nameserver 198.51.100.10 # primary
+nameserver 198.51.100.20
+nameserver 2001:db8::1
+nameserver 198.51.100.10
+nameserver 192.0.2.53
+"#;
+        let parsed = parse_resolv_conf_ipv4_dns_list(content);
+        assert_eq!(
+            parsed,
+            vec![
+                "198.51.100.10:53".parse::<SocketAddr>().unwrap(),
+                "198.51.100.20:53".parse::<SocketAddr>().unwrap(),
+                "192.0.2.53:53".parse::<SocketAddr>().unwrap(),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_build_dns_upstream_list_deduplicates_and_appends_fallbacks() {
+        let p: SocketAddr = "198.51.100.10:53".parse().unwrap();
+        let e1: SocketAddr = "198.51.100.10:53".parse().unwrap();
+        let e2: SocketAddr = "223.5.5.5:53".parse().unwrap();
+        let list = build_dns_upstream_list(p, &[e1, e2]);
+        assert_eq!(
+            list,
+            vec![
+                "198.51.100.10:53".parse::<SocketAddr>().unwrap(),
+                "223.5.5.5:53".parse::<SocketAddr>().unwrap(),
+                "114.114.114.114:53".parse::<SocketAddr>().unwrap(),
+            ]
+        );
+
+        let fallback_primary: SocketAddr = "223.5.5.5:53".parse().unwrap();
+        assert_eq!(
+            build_dns_upstream_list(fallback_primary, &[]),
+            vec![
+                "223.5.5.5:53".parse::<SocketAddr>().unwrap(),
+                "114.114.114.114:53".parse::<SocketAddr>().unwrap(),
+            ]
         );
     }
 
