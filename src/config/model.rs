@@ -1683,7 +1683,10 @@ mod tests {
 
         let mut dyn_ms = parsed.clone();
         dyn_ms.speedtest_target = " MICROSOFT ".into();
-        assert_eq!(normalize_outbound_group(dyn_ms).speedtest_target, "microsoft");
+        assert_eq!(
+            normalize_outbound_group(dyn_ms).speedtest_target,
+            "microsoft"
+        );
 
         let mut dyn_ad = parsed.clone();
         dyn_ad.speedtest_target = " ANDROID ".into();
