@@ -530,6 +530,7 @@ function renderIpGroups(s) {
             const cidrs = g.cidrs || [];
             const enabled = g.enabled !== false;
             const ob = describeOutbound(g.outbound, g.fallback);
+            const tunnelBadge = renderTunnelActiveBadge(enabled, g.outbound);
             const preview = cidrs.slice(0, 3).join(', ') + (cidrs.length > 3 ? ` 等 ${cidrs.length} 条` : '');
             return `
             <tr ${enabled ? '' : 'style="opacity:.65;"'}>
@@ -539,6 +540,7 @@ function renderIpGroups(s) {
               <td>
                 <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
                   <span class="badge ${ob.cls}">${esc(ob.label)}</span>
+                  ${tunnelBadge}
                   <span class="badge">${g.fallback === 'direct' ? '回退:直连' : '回退:默认'}</span>
                 </div>
               </td>
@@ -568,6 +570,7 @@ function renderIpGroups(s) {
     const cidrs = g.cidrs || [];
     const enabled = g.enabled !== false;
     const ob = describeOutbound(g.outbound, g.fallback);
+    const tunnelBadge = renderTunnelActiveBadge(enabled, g.outbound);
     const previewLimit = 6;
     const chips = cidrs.slice(0, previewLimit).map(c => `<span class="dg-chip" title="${esc(c)}">${esc(c)}</span>`).join('');
     const moreChip = cidrs.length > previewLimit ? `<span class="dg-chip more">+${cidrs.length - previewLimit} 条</span>` : '';
@@ -587,6 +590,7 @@ function renderIpGroups(s) {
         <div class="node-line">
           <span class="node-key">出站</span>
           <span class="badge ${ob.cls}" style="max-width:100%;overflow:hidden;text-overflow:ellipsis;">${esc(ob.label)}</span>
+          ${tunnelBadge}
         </div>
         <div class="node-line">
           <span class="node-key">回退</span>

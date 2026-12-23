@@ -148,6 +148,8 @@ struct NodeView {
     latency_error: Option<String>,
     source_sub: Option<String>,
     ip_preference: Option<IpPreference>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tunnel_active: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -895,6 +897,10 @@ async fn handle_http(mut stream: TcpStream, state: Arc<AppState>) -> io::Result<
             let sys_cpu_cores = get_system_cpu_cores();
             let (sys_mem_total_kb, sys_mem_used_kb, sys_mem_percent) = read_system_mem();
             let active_tag = state.active_node_tag.read().unwrap().clone();
+            let global_pref = state.get_ip_preference();
+            let ovpn_active = crate::protocol::openvpn::active_tunnel_keys();
+            let wg_active = crate::protocol::wireguard::active_tunnel_keys();
+            let hy2_active = crate::protocol::hy2::active_pool_keys();
             let lats = state.latencies_ms.read().unwrap().clone();
             let lat_errs = state.latency_errors.read().unwrap().clone();
             let nodes: Vec<NodeView> = state
@@ -914,6 +920,13 @@ async fn handle_http(mut stream: TcpStream, state: Arc<AppState>) -> io::Result<
                     latency_error: lat_errs.get(&n.tag).cloned(),
                     source_sub: n.source_sub.clone(),
                     ip_preference: n.ip_preference,
+                    tunnel_active: crate::proxy::node_tunnel_active(
+                        n,
+                        global_pref,
+                        &ovpn_active,
+                        &wg_active,
+                        &hy2_active,
+                    ),
                 })
                 .collect();
             let outbound_groups = state.get_outbound_groups();
@@ -1681,6 +1694,10 @@ async fn handle_http(mut stream: TcpStream, state: Arc<AppState>) -> io::Result<
             Ok(req) => {
                 state.rules.set_groups(req.groups);
                 state.persist_state();
+                let st_bg = state.clone();
+                tokio::spawn(async move {
+                    crate::proxy::release_idle_unreferenced_tunnels(&st_bg).await;
+                });
                 let saved = state.rules.get_groups();
                 let duplicates = find_duplicate_domains(&saved);
                 let j = serde_json::json!({"ok": true, "duplicates": duplicates}).to_string();
@@ -1710,6 +1727,10 @@ async fn handle_http(mut stream: TcpStream, state: Arc<AppState>) -> io::Result<
                 state.ip_rules.set_groups(req.ip_groups);
                 state.reconcile_domain_groups();
                 state.persist_state();
+                let st_bg = state.clone();
+                tokio::spawn(async move {
+                    crate::proxy::release_idle_unreferenced_tunnels(&st_bg).await;
+                });
                 if state.tproxy_enabled.load(Ordering::Relaxed) {
                     if let Err(msg) = apply_tproxy_rules(&state) {
                         let actual = is_tproxy_enabled(state.tproxy_lan_if());
@@ -2059,6 +2080,12 @@ async fn handle_http(mut stream: TcpStream, state: Arc<AppState>) -> io::Result<
                     disable_tproxy(state.tproxy_lan_if());
                     let actual = is_tproxy_enabled(state.tproxy_lan_if());
                     state.tproxy_enabled.store(actual, Ordering::Relaxed);
+                    if !state.is_data_plane_active() {
+                        let st_bg = state.clone();
+                        tokio::spawn(async move {
+                            crate::proxy::release_idle_unreferenced_tunnels(&st_bg).await;
+                        });
+                    }
                     let j = serde_json::json!({"ok": true, "tproxy_enabled": actual}).to_string();
                     write_response(&mut stream, "200 OK", "application/json", j.as_bytes()).await
                 }

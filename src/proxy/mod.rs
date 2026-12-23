@@ -395,6 +395,11 @@ impl AppState {
         self.mixed_port.load(Ordering::Relaxed)
     }
 
+    /// Returns `true` when either the mixed HTTP/SOCKS5 proxy or transparent proxy is enabled.
+    pub fn is_data_plane_active(&self) -> bool {
+        self.mixed_enabled.load(Ordering::Relaxed) || self.tproxy_enabled.load(Ordering::Relaxed)
+    }
+
     /// Dynamically start or stop the `:2334` mixed HTTP/SOCKS5 proxy listener.
     pub async fn set_mixed_enabled(self: &Arc<Self>, enabled: bool) -> Result<bool, String> {
         let mut guard = self.mixed_task.lock().await;
@@ -452,6 +457,12 @@ impl AppState {
                 handle.abort();
             }
             self.mixed_enabled.store(false, Ordering::Relaxed);
+            if !self.is_data_plane_active() {
+                let st_bg = Arc::clone(self);
+                tokio::spawn(async move {
+                    release_idle_unreferenced_tunnels(&st_bg).await;
+                });
+            }
             Ok(false)
         }
     }
@@ -1727,7 +1738,37 @@ pub fn is_outbound_group_in_use(state: &AppState, group_name: &str) -> bool {
         .any(|g| g.enabled && g.outbound == target)
 }
 
-fn collect_referenced_tunnel_keys(
+/// Returns `Some(true)` if a pooled tunnel/connection protocol (OpenVPN, WireGuard, Hysteria2)
+/// currently has an active session in its pool, `Some(false)` if idle/released, and `None` for
+/// stateless per-connection protocols.
+pub fn node_tunnel_active(
+    node: &ProxyNode,
+    global_pref: IpPreference,
+    ovpn_keys: &std::collections::HashSet<crate::protocol::openvpn::OvpnPoolKey>,
+    wg_keys: &std::collections::HashSet<crate::protocol::wireguard::WgPoolKey>,
+    hy2_keys: &std::collections::HashSet<crate::protocol::hy2::PoolKey>,
+) -> Option<bool> {
+    match node.protocol.as_str() {
+        "openvpn" => Some(ovpn_keys.contains(&crate::protocol::openvpn::ovpn_pool_key(node))),
+        "wireguard" => Some(wg_keys.contains(&crate::protocol::wireguard::wg_pool_key(node))),
+        "hysteria2" => {
+            let pref = node.ip_preference.unwrap_or(global_pref);
+            Some(hy2_keys.contains(&crate::protocol::hy2::pool_key_for(node, pref)))
+        }
+        _ => None,
+    }
+}
+
+/// Immediately shuts down idle tunnels that are no longer referenced by any enabled rule,
+/// and prunes expired idle Hysteria2 connections.
+pub async fn release_idle_unreferenced_tunnels(state: &AppState) {
+    let (keep_ovpn, keep_wg) = collect_referenced_tunnel_keys(state);
+    crate::protocol::openvpn::close_idle_unreferenced_tunnels(&keep_ovpn).await;
+    crate::protocol::wireguard::close_idle_unreferenced_tunnels(&keep_wg).await;
+    crate::protocol::hy2::close_idle_connections().await;
+}
+
+pub fn collect_referenced_tunnel_keys(
     state: &AppState,
 ) -> (
     std::collections::HashSet<crate::protocol::openvpn::OvpnPoolKey>,
@@ -1739,6 +1780,9 @@ fn collect_referenced_tunnel_keys(
 
     let mut ovpn_keys = HashSet::new();
     let mut wg_keys = HashSet::new();
+    if !state.is_data_plane_active() {
+        return (ovpn_keys, wg_keys);
+    }
     let active = state.active_node_tag.read().unwrap().clone();
     let mut outbounds: Vec<String> = Vec::new();
     if !active.is_empty() {
@@ -1818,10 +1862,7 @@ pub async fn run_urltest_scheduler(state: Arc<AppState>) {
         for name in due_names {
             let _ = run_urltest_for_group(&state, &name).await;
         }
-        let (keep_ovpn, keep_wg) = collect_referenced_tunnel_keys(&state);
-        crate::protocol::openvpn::close_idle_unreferenced_tunnels(&keep_ovpn).await;
-        crate::protocol::wireguard::close_idle_unreferenced_tunnels(&keep_wg).await;
-        crate::protocol::hy2::close_idle_connections().await;
+        release_idle_unreferenced_tunnels(&state).await;
     }
 }
 
@@ -4444,5 +4485,174 @@ mod tests {
             .read()
             .unwrap()
             .contains_key("N-1-RENAMED"));
+    }
+
+    #[test]
+    fn test_node_tunnel_active_and_disabled_groups() {
+        use std::collections::HashSet;
+
+        let mut ovpn = dummy_node_ep("OVPN-OFFICE", "198.51.100.10", 1194);
+        ovpn.protocol = "openvpn".to_string();
+        ovpn.username = "test-user".to_string();
+
+        let mut wg = dummy_node_ep("WG-OFFICE", "198.51.100.20", 51820);
+        wg.protocol = "wireguard".to_string();
+
+        let mut hy2 = dummy_node_ep("HY2-EDGE", "198.51.100.30", 443);
+        hy2.protocol = "hysteria2".to_string();
+        hy2.password = "synthetic-pass".to_string();
+        hy2.sni = "hy2.example.com".to_string();
+        hy2.ip_preference = Some(IpPreference::PreferV6);
+
+        let vless = dummy_node_ep("VLESS-MAIN", "198.51.100.40", 443);
+
+        let mut ovpn_active = HashSet::new();
+        let mut wg_active = HashSet::new();
+        let mut hy2_active = HashSet::new();
+
+        // Initially idle / released: pooled protocols return Some(false), stateless returns None
+        assert_eq!(
+            node_tunnel_active(
+                &ovpn,
+                IpPreference::PreferV4,
+                &ovpn_active,
+                &wg_active,
+                &hy2_active
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            node_tunnel_active(
+                &wg,
+                IpPreference::PreferV4,
+                &ovpn_active,
+                &wg_active,
+                &hy2_active
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            node_tunnel_active(
+                &hy2,
+                IpPreference::PreferV4,
+                &ovpn_active,
+                &wg_active,
+                &hy2_active
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            node_tunnel_active(
+                &vless,
+                IpPreference::PreferV4,
+                &ovpn_active,
+                &wg_active,
+                &hy2_active
+            ),
+            None
+        );
+
+        // When active keys contain the node key, pooled protocols return Some(true)
+        ovpn_active.insert(crate::protocol::openvpn::ovpn_pool_key(&ovpn));
+        wg_active.insert(crate::protocol::wireguard::wg_pool_key(&wg));
+        // HY2 respects per-node ip_preference override (PreferV6) over global PreferV4
+        hy2_active.insert(crate::protocol::hy2::pool_key_for(
+            &hy2,
+            IpPreference::PreferV6,
+        ));
+        assert_eq!(
+            node_tunnel_active(
+                &ovpn,
+                IpPreference::PreferV4,
+                &ovpn_active,
+                &wg_active,
+                &hy2_active
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            node_tunnel_active(
+                &wg,
+                IpPreference::PreferV4,
+                &ovpn_active,
+                &wg_active,
+                &hy2_active
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            node_tunnel_active(
+                &hy2,
+                IpPreference::PreferV4,
+                &ovpn_active,
+                &wg_active,
+                &hy2_active
+            ),
+            Some(true)
+        );
+
+        // Disabled domain/IP groups must NOT keep their OpenVPN/WireGuard tunnels referenced
+        let rules = Arc::new(DomainRules::new(vec![DomainGroup {
+            name: "office-disabled".to_string(),
+            outbound: "OVPN-OFFICE".to_string(),
+            domains: vec!["intranet.example.com".to_string()],
+            fallback: "direct".to_string(),
+            enabled: false,
+        }]));
+        let pool = Arc::new(FakeIpPool::new(Ipv4Addr::new(198, 19, 240, 0), 4096));
+        let st = AppState::new(
+            vec![ovpn.clone(), wg.clone(), vless.clone()],
+            vec![],
+            vec![],
+            Some("VLESS-MAIN".to_string()),
+            String::new(),
+            pool,
+            rules,
+            "br0".to_string(),
+            15353,
+            12345,
+            2334,
+            None,
+        );
+        st.ip_rules.set_groups(vec![crate::config::IpGroup {
+            name: "corp-enabled".to_string(),
+            outbound: "WG-OFFICE".to_string(),
+            cidrs: vec!["198.51.100.0/24".to_string()],
+            fallback: "direct".to_string(),
+            enabled: true,
+        }]);
+
+        // When both mixed and transparent proxies are disabled, no tunnels should be kept alive
+        assert!(!st.is_data_plane_active());
+        let (keep_ovpn_off, keep_wg_off) = collect_referenced_tunnel_keys(&st);
+        assert!(keep_ovpn_off.is_empty());
+        assert!(keep_wg_off.is_empty());
+
+        // Enable data plane: disabled domain group is excluded, enabled IP group is kept
+        st.tproxy_enabled.store(true, Ordering::Relaxed);
+        assert!(st.is_data_plane_active());
+        let (keep_ovpn, keep_wg) = collect_referenced_tunnel_keys(&st);
+        assert!(!keep_ovpn.contains(&crate::protocol::openvpn::ovpn_pool_key(&ovpn)));
+        assert!(keep_wg.contains(&crate::protocol::wireguard::wg_pool_key(&wg)));
+
+        // Enabling the domain group keeps OVPN referenced
+        st.rules.set_groups(vec![DomainGroup {
+            name: "office-enabled".to_string(),
+            outbound: "OVPN-OFFICE".to_string(),
+            domains: vec!["intranet.example.com".to_string()],
+            fallback: "direct".to_string(),
+            enabled: true,
+        }]);
+        let (keep_ovpn2, keep_wg2) = collect_referenced_tunnel_keys(&st);
+        assert!(keep_ovpn2.contains(&crate::protocol::openvpn::ovpn_pool_key(&ovpn)));
+        assert!(keep_wg2.contains(&crate::protocol::wireguard::wg_pool_key(&wg)));
+
+        // Enabling only mixed proxy also keeps active data plane tunnels referenced
+        st.tproxy_enabled.store(false, Ordering::Relaxed);
+        st.mixed_enabled.store(true, Ordering::Relaxed);
+        assert!(st.is_data_plane_active());
+        let (keep_ovpn3, keep_wg3) = collect_referenced_tunnel_keys(&st);
+        assert!(keep_ovpn3.contains(&crate::protocol::openvpn::ovpn_pool_key(&ovpn)));
+        assert!(keep_wg3.contains(&crate::protocol::wireguard::wg_pool_key(&wg)));
     }
 }

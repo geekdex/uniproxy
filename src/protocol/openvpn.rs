@@ -1610,6 +1610,17 @@ fn tunnel_pool() -> &'static Mutex<HashMap<OvpnPoolKey, Arc<OvpnTunnelHandle>>> 
     POOL.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Returns pool keys of currently active (non-closed) OpenVPN tunnels without blocking.
+pub fn active_tunnel_keys() -> std::collections::HashSet<OvpnPoolKey> {
+    let Ok(pool) = tunnel_pool().try_lock() else {
+        return std::collections::HashSet::new();
+    };
+    pool.iter()
+        .filter(|(_, h)| !h.cmd_tx.is_closed())
+        .map(|(k, _)| k.clone())
+        .collect()
+}
+
 fn build_dns_query(host: &str, tx_id: u16) -> Vec<u8> {
     let mut buf = Vec::with_capacity(64);
     buf.extend_from_slice(&tx_id.to_be_bytes());
@@ -2023,7 +2034,18 @@ async fn get_or_connect_tunnel(
         cmd_tx,
         notify: notify.clone(),
     });
-    tokio::spawn(run_tunnel_loop(sess, cmd_rx, notify));
+    let pool_key = key.clone();
+    let pool_notify = notify.clone();
+    tokio::spawn(async move {
+        run_tunnel_loop(sess, cmd_rx, notify).await;
+        let mut pool = tunnel_pool().lock().await;
+        let should_remove = pool
+            .get(&pool_key)
+            .is_some_and(|h| Arc::ptr_eq(&h.notify, &pool_notify));
+        if should_remove {
+            pool.remove(&pool_key);
+        }
+    });
 
     let mut pool = tunnel_pool().lock().await;
     pool.retain(|_, h| !h.cmd_tx.is_closed());
@@ -2326,6 +2348,52 @@ mod tests {
             Duration::from_secs(300),
             limit
         ));
+    }
+
+    #[tokio::test]
+    async fn test_active_tunnel_keys_filters_closed_handles() {
+        let key_live: OvpnPoolKey = (
+            "198.51.100.201".to_string(),
+            1194,
+            "udp".to_string(),
+            "live-user".to_string(),
+        );
+        let key_dead: OvpnPoolKey = (
+            "198.51.100.202".to_string(),
+            1194,
+            "udp".to_string(),
+            "dead-user".to_string(),
+        );
+        let (tx_live, _rx_live) = mpsc::channel(4);
+        let (tx_dead, rx_dead) = mpsc::channel(4);
+        drop(rx_dead);
+
+        {
+            let mut pool = tunnel_pool().lock().await;
+            pool.insert(
+                key_live.clone(),
+                Arc::new(OvpnTunnelHandle {
+                    cmd_tx: tx_live,
+                    notify: Arc::new(Notify::new()),
+                }),
+            );
+            pool.insert(
+                key_dead.clone(),
+                Arc::new(OvpnTunnelHandle {
+                    cmd_tx: tx_dead,
+                    notify: Arc::new(Notify::new()),
+                }),
+            );
+        }
+
+        let active = active_tunnel_keys();
+        assert!(active.contains(&key_live));
+        assert!(!active.contains(&key_dead));
+
+        // Clean up global pool entries inserted by this test
+        let mut pool = tunnel_pool().lock().await;
+        pool.remove(&key_live);
+        pool.remove(&key_dead);
     }
 
     #[tokio::test]

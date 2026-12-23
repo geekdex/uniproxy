@@ -870,6 +870,17 @@ fn tunnel_pool() -> &'static Mutex<HashMap<WgPoolKey, TunnelHandle>> {
     POOL.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Returns pool keys of currently active (non-closed) WireGuard tunnels without blocking.
+pub fn active_tunnel_keys() -> std::collections::HashSet<WgPoolKey> {
+    let Ok(pool) = tunnel_pool().try_lock() else {
+        return std::collections::HashSet::new();
+    };
+    pool.iter()
+        .filter(|(_, h)| !h.cmd_tx.is_closed())
+        .map(|(k, _)| k.clone())
+        .collect()
+}
+
 fn handshake_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
@@ -1314,7 +1325,12 @@ async fn run_tunnel_task(
     }
 
     let mut pool = tunnel_pool().lock().await;
-    pool.remove(&pool_key);
+    let should_remove = pool
+        .get(&pool_key)
+        .is_some_and(|h| Arc::ptr_eq(&h.notify, &notify));
+    if should_remove {
+        pool.remove(&pool_key);
+    }
 }
 
 async fn get_or_connect_tunnel(
@@ -1930,5 +1946,50 @@ mod tests {
             "unexpected reply: {}",
             first_line
         );
+    }
+
+    #[tokio::test]
+    async fn test_active_tunnel_keys_filters_closed_handles() {
+        let key_live = WgPoolKey {
+            server: "198.51.100.211".to_string(),
+            port: 51820,
+            peer_pub: [1u8; 32],
+            priv_hash: [2u8; 32],
+        };
+        let key_dead = WgPoolKey {
+            server: "198.51.100.212".to_string(),
+            port: 51820,
+            peer_pub: [3u8; 32],
+            priv_hash: [4u8; 32],
+        };
+        let (tx_live, _rx_live) = mpsc::channel(4);
+        let (tx_dead, rx_dead) = mpsc::channel(4);
+        drop(rx_dead);
+
+        {
+            let mut pool = tunnel_pool().lock().await;
+            pool.insert(
+                key_live.clone(),
+                TunnelHandle {
+                    cmd_tx: tx_live,
+                    notify: Arc::new(Notify::new()),
+                },
+            );
+            pool.insert(
+                key_dead.clone(),
+                TunnelHandle {
+                    cmd_tx: tx_dead,
+                    notify: Arc::new(Notify::new()),
+                },
+            );
+        }
+
+        let active = active_tunnel_keys();
+        assert!(active.contains(&key_live));
+        assert!(!active.contains(&key_dead));
+
+        let mut pool = tunnel_pool().lock().await;
+        pool.remove(&key_live);
+        pool.remove(&key_dead);
     }
 }

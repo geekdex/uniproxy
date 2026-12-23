@@ -801,6 +801,21 @@ function resolveEffectiveOutboundInfo(outboundVal) {
   };
 }
 
+function renderTunnelActiveBadge(enabled, outboundVal) {
+  if (!enabled) return '';
+  const eff = resolveEffectiveOutboundInfo(outboundVal);
+  if (eff.kind === 'direct' || !eff.effectiveNode) return '';
+  const node = (STATE.nodes || []).find(n => n.tag === eff.effectiveNode);
+  if (!node) return '';
+  if (node.tunnel_active === true) {
+    return `<span class="badge ok" title="节点 ${esc(node.tag)}（${esc(node.protocol)}）已连接，空闲 5 分钟后自动释放资源">● 已连接</span>`;
+  }
+  if (node.tunnel_active === false) {
+    return `<span class="badge" title="节点 ${esc(node.tag)}（${esc(node.protocol)}）已释放资源，访问目标时将自动静默连接">○ 待机中</span>`;
+  }
+  return '';
+}
+
 function openRouteConflictModal({ summaryHtml, detailHtml = '', moveLabel = '移出原分组并新建置顶', updateLabel = '更新原分组出口', onMove, onUpdate }) {
   const sumEl = document.getElementById('rc-summary');
   const detEl = document.getElementById('rc-detail');

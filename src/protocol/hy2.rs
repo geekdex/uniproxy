@@ -16,7 +16,7 @@ const HY2_TCP_REQ_ID: u64 = 0x401;
 const MAX_HY2_POOL_ENTRIES: usize = 8;
 const HY2_POOL_IDLE_TTL: Duration = Duration::from_secs(300);
 
-type PoolKey = (String, u16, String, String, bool, String);
+pub type PoolKey = (String, u16, String, String, bool, String);
 
 struct Hy2ConnEntry {
     _endpoint: Endpoint,
@@ -514,7 +514,23 @@ pub async fn close_idle_connections() {
     prune_pool_entries(&mut pool, Instant::now());
 }
 
-fn pool_key_for(node: &ProxyNode, pref: IpPreference) -> PoolKey {
+/// Returns pool keys of currently active (non-closed, non-expired) Hysteria2 connections without blocking.
+pub fn active_pool_keys() -> std::collections::HashSet<PoolKey> {
+    let Ok(pool) = conn_pool().try_lock() else {
+        return std::collections::HashSet::new();
+    };
+    let now = Instant::now();
+    pool.iter()
+        .filter(|(_, entry)| {
+            let is_closed = entry.conn.close_reason().is_some();
+            let refs = Arc::strong_count(&entry.active_guard);
+            !should_evict_hy2_entry(is_closed, refs, entry.last_used, now)
+        })
+        .map(|(k, _)| k.clone())
+        .collect()
+}
+
+pub fn pool_key_for(node: &ProxyNode, pref: IpPreference) -> PoolKey {
     (
         node.server.clone(),
         node.server_port,

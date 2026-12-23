@@ -762,6 +762,7 @@ function renderDomainGroups(s) {
               const doms = g.domains || [];
               const enabled = g.enabled !== false;
               const ob = describeOutbound(g.outbound, g.fallback);
+              const tunnelBadge = renderTunnelActiveBadge(enabled, g.outbound);
               const preview =
                 doms.slice(0, 3).join(", ") +
                 (doms.length > 3 ? ` 等 ${doms.length} 个` : "");
@@ -773,6 +774,7 @@ function renderDomainGroups(s) {
               <td>
                 <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
                   <span class="badge ${ob.cls}">${esc(ob.label)}</span>
+                  ${tunnelBadge}
                   <span class="badge">${g.fallback === "direct" ? "回退:直连" : "回退:默认"}</span>
                 </div>
               </td>
@@ -804,6 +806,7 @@ function renderDomainGroups(s) {
       const doms = g.domains || [];
       const enabled = g.enabled !== false;
       const ob = describeOutbound(g.outbound, g.fallback);
+      const tunnelBadge = renderTunnelActiveBadge(enabled, g.outbound);
       const previewLimit = 6;
       const chips = doms
         .slice(0, previewLimit)
@@ -829,6 +832,7 @@ function renderDomainGroups(s) {
         <div class="node-line">
           <span class="node-key">出站</span>
           <span class="badge ${ob.cls}" style="max-width:100%;overflow:hidden;text-overflow:ellipsis;">${esc(ob.label)}</span>
+          ${tunnelBadge}
         </div>
         <div class="node-line">
           <span class="node-key">回退</span>
