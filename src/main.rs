@@ -113,6 +113,10 @@ impl ResourceProfile {
     }
 }
 
+fn has_flag(args: &[String], flag: &str) -> bool {
+    args.iter().any(|a| a == flag)
+}
+
 fn parse_arg(args: &[String], flag: &str, default: &str) -> String {
     for i in 0..args.len() {
         if args[i] == flag && i + 1 < args.len() {
@@ -192,7 +196,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         config::LoadedConfig {
             nodes: Vec::new(),
             domain_groups: Vec::new(),
-            dns_upstream: "119.29.29.29:53".to_string(),
+            dns_upstream: String::new(),
         }
     } else {
         config::load_singbox_config_or_empty(&config_path)?
@@ -208,6 +212,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         saved_speedtest_target,
         saved_ip_preference,
         saved_mixed_enabled,
+        saved_dns_upstreams,
+        saved_dns_fallback_upstreams,
     ) = if let Some(ref sp) = state_path {
         if let Some(st) = config::load_saved_state(sp) {
             eprintln!(
@@ -230,6 +236,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 st.speedtest_target,
                 st.ip_preference,
                 st.mixed_enabled,
+                st.dns_upstreams,
+                st.dns_fallback_upstreams,
             )
         } else {
             (
@@ -243,6 +251,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "google".to_string(),
                 config::IpPreference::default(),
                 false,
+                Vec::new(),
+                None,
             )
         }
     } else {
@@ -257,6 +267,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "google".to_string(),
             config::IpPreference::default(),
             false,
+            Vec::new(),
+            None,
         )
     };
 
@@ -306,9 +318,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         dns_listen_arg.parse()?
     };
+    let cli_has_dns_upstream = has_flag(&args, "--dns-upstream");
     let raw_dns_upstream = parse_arg(&args, "--dns-upstream", &loaded.dns_upstream);
-    let dns_upstream: SocketAddr =
-        sys::resolve_safe_dns_upstream(&raw_dns_upstream, lan_if_opt.is_none());
+    let user_dns_upstreams = if cli_has_dns_upstream {
+        sys::parse_dns_upstream_list(&[raw_dns_upstream])
+    } else if !saved_dns_upstreams.is_empty() {
+        sys::parse_dns_upstream_list(&saved_dns_upstreams)
+    } else if !raw_dns_upstream.trim().is_empty()
+        && raw_dns_upstream.trim() != sys::DEFAULT_DNS_UPSTREAM
+    {
+        sys::parse_dns_upstream_list(&[raw_dns_upstream])
+    } else {
+        Vec::new()
+    };
+    let cli_has_dns_fallback = has_flag(&args, "--dns-fallback");
+    let fallback_dns_upstreams = if cli_has_dns_fallback {
+        let raw_fb = parse_arg(&args, "--dns-fallback", "");
+        sys::parse_dns_upstream_list(&[raw_fb])
+    } else if let Some(ref saved_fb) = saved_dns_fallback_upstreams {
+        sys::parse_dns_upstream_list(saved_fb)
+    } else {
+        sys::default_dns_fallback_upstreams()
+    };
     let tcp_listen: SocketAddr = parse_arg(&args, "--tcp-listen", "0.0.0.0:12345").parse()?;
     let mixed_listen: SocketAddr = parse_arg(&args, "--mixed-listen", "0.0.0.0:2334").parse()?;
     let web_listen: SocketAddr = parse_arg(&args, "--web-listen", "0.0.0.0:9090").parse()?;
@@ -373,6 +404,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             });
         let tcp_v6_port = tproxy_v6_listener.as_ref().map(|(_, p)| *p);
 
+        let loop_guard = Arc::new(sys::DnsLoopGuard::new(
+            dns_bound,
+            sys::collect_local_ipv4_addrs(),
+        ));
+        let system_dns_candidates = sys::read_system_dns_upstreams(&loop_guard);
+        let initial_dns = sys::resolve_dns_upstreams(
+            &user_dns_upstreams,
+            &system_dns_candidates,
+            &fallback_dns_upstreams,
+            &loop_guard,
+        );
+        let dns_upstream_display = sys::format_dns_upstream_list(&initial_dns.upstreams);
+        let dns_runtime = Arc::new(std::sync::RwLock::new(dns::DnsRuntimeInfo::from_resolved(
+            &initial_dns,
+        )));
+
         let state = Arc::new(
             AppState::new(
                 nodes,
@@ -392,7 +439,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .with_mixed_listen_ip(mixed_listen.ip())
             .with_max_active_conns(profile.max_active_conns)
             .with_urltest_concurrency(profile.urltest_concurrency)
-            .with_dns_upstream(dns_upstream.to_string()),
+            .with_dns_upstream(dns_upstream_display)
+            .with_dns_config(
+                saved_dns_upstreams,
+                saved_dns_fallback_upstreams,
+                Arc::clone(&dns_runtime),
+            ),
         );
         state.set_speedtest_target(&saved_speedtest_target);
         state.set_ip_preference(saved_ip_preference);
@@ -403,24 +455,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         let is_local_host = state.tproxy_lan_if().is_none();
-        let auto_host_dns = is_local_host
-            && (raw_dns_upstream.trim().is_empty()
-                || raw_dns_upstream.trim() == sys::DEFAULT_DNS_UPSTREAM
-                || raw_dns_upstream
-                    .trim()
-                    .parse::<SocketAddr>()
-                    .map(|a| a.ip().is_loopback())
-                    .unwrap_or(true));
+        let refresh_system_dns = user_dns_upstreams.is_empty();
+        let dns_cfg = dns::DnsServerConfig {
+            initial: initial_dns,
+            user_upstreams: user_dns_upstreams,
+            fallback_upstreams: fallback_dns_upstreams,
+            loop_guard,
+            refresh_system_dns,
+            runtime_info: dns_runtime,
+        };
         let dns_task = tokio::spawn(async move {
-            if let Err(e) = dns::run_dns_server(
-                dns_sock,
-                dns_upstream,
-                pool,
-                rules,
-                is_local_host,
-                auto_host_dns,
-            )
-            .await
+            if let Err(e) = dns::run_dns_server(dns_sock, dns_cfg, pool, rules, is_local_host).await
             {
                 eprintln!("[dns] fatal: {}", e);
             }

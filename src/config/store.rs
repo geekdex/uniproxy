@@ -239,16 +239,35 @@ mod tests {
             speedtest_target: "cloudflare".into(),
             ip_preference: super::super::model::IpPreference::Auto,
             mixed_enabled: false,
+            dns_upstreams: vec!["198.51.100.53:53".into()],
+            dns_fallback_upstreams: Some(vec!["223.5.5.5:53".into()]),
         };
         save_state_atomic(&path, &saved).unwrap();
         let loaded = load_saved_state(&path).unwrap();
         assert_eq!(loaded.active_node_tag, "N1");
         assert_eq!(loaded.speedtest_target, "cloudflare");
+        assert_eq!(loaded.dns_upstreams, vec!["198.51.100.53:53"]);
+        assert_eq!(
+            loaded.dns_fallback_upstreams,
+            Some(vec!["223.5.5.5:53".to_string()])
+        );
         assert_eq!(
             loaded.ip_preference,
             super::super::model::IpPreference::Auto
         );
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_legacy_state_json_without_dns_fields_loads_defaults() {
+        let legacy = r#"{
+            "active_node_tag": "N1",
+            "nodes": [],
+            "groups": []
+        }"#;
+        let parsed: SavedState = serde_json::from_str(legacy).expect("legacy state must parse");
+        assert!(parsed.dns_upstreams.is_empty());
+        assert!(parsed.dns_fallback_upstreams.is_none());
     }
 
     #[test]
@@ -308,6 +327,8 @@ mod tests {
             speedtest_target: "cloudflare".into(),
             ip_preference: super::super::model::IpPreference::Auto,
             mixed_enabled: false,
+            dns_upstreams: vec![],
+            dns_fallback_upstreams: None,
         };
         save_state_atomic(&path, &saved).unwrap();
         let raw_json = fs::read_to_string(&path).unwrap();

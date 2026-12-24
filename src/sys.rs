@@ -283,18 +283,182 @@ pub fn detect_tproxy_lan_if(cli_lan_if: Option<&str>) -> Option<String> {
 
 pub const DEFAULT_DNS_UPSTREAM: &str = "119.29.29.29:53";
 
-/// Public fallback DNS upstreams appended after the primary/host upstream(s).
-pub const FALLBACK_DNS_UPSTREAMS: [&str; 2] = ["223.5.5.5:53", "114.114.114.114:53"];
+/// Built-in default fallback DNS upstreams (DNSPod + Aliyun DNS).
+/// Used only when neither explicit user upstreams nor valid system DNS upstreams are available.
+/// Can be overridden, extended, or completely removed via configuration or CLI flags.
+pub const DEFAULT_DNS_FALLBACK_UPSTREAMS: [&str; 2] = ["119.29.29.29:53", "223.5.5.5:53"];
 
-/// Parse all non-loopback IPv4 nameservers from resolv.conf content, preserving order and deduplicating.
+/// Candidate system resolv.conf files checked in order:
+/// 1. Standard Linux `/etc/resolv.conf`
+/// 2. `systemd-resolved` real upstream file `/run/systemd/resolve/resolv.conf`
+/// 3. OpenWrt generated WAN upstream files (`/tmp/resolv.conf.d/resolv.conf.auto`, `/tmp/resolv.conf.auto`)
+pub const SYSTEM_RESOLV_PATHS: [&str; 4] = [
+    "/etc/resolv.conf",
+    "/run/systemd/resolve/resolv.conf",
+    "/tmp/resolv.conf.d/resolv.conf.auto",
+    "/tmp/resolv.conf.auto",
+];
+
+/// Source category of the currently active DNS upstream list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DnsUpstreamSource {
+    User,
+    System,
+    Fallback,
+}
+
+impl DnsUpstreamSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DnsUpstreamSource::User => "user",
+            DnsUpstreamSource::System => "system",
+            DnsUpstreamSource::Fallback => "fallback",
+        }
+    }
+}
+
+/// Result of resolving DNS upstreams according to priority and loop protection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedDnsUpstreams {
+    pub upstreams: Vec<SocketAddr>,
+    pub source: DnsUpstreamSource,
+}
+
+/// Checks whether a candidate upstream DNS address could loop back to uniproxy itself.
+#[derive(Debug, Clone)]
+pub struct DnsLoopGuard {
+    listen_addr: SocketAddr,
+    local_ips: HashSet<Ipv4Addr>,
+}
+
+impl DnsLoopGuard {
+    pub fn new(listen_addr: SocketAddr, local_ips: HashSet<Ipv4Addr>) -> Self {
+        Self {
+            listen_addr,
+            local_ips,
+        }
+    }
+
+    /// Returns `true` if forwarding a DNS query to `candidate` could loop back to uniproxy
+    /// (unspecified, loopback, exact listener address, or a local/LAN IP on port 53 / listener port).
+    pub fn would_loop(&self, candidate: SocketAddr) -> bool {
+        match candidate.ip() {
+            IpAddr::V4(ip) => {
+                if ip.is_unspecified() || ip.is_loopback() {
+                    return true;
+                }
+                if candidate == self.listen_addr {
+                    return true;
+                }
+                if self.local_ips.contains(&ip)
+                    && (candidate.port() == 53
+                        || (self.listen_addr.ip().is_unspecified()
+                            && candidate.port() == self.listen_addr.port()))
+                {
+                    return true;
+                }
+                false
+            }
+            // The current UDP DNS forwarder is IPv4-only; filter IPv6 targets safely.
+            IpAddr::V6(_) => true,
+        }
+    }
+
+    /// Filter out looping candidates while preserving order and deduplicating.
+    pub fn filter_safe(&self, candidates: &[SocketAddr]) -> Vec<SocketAddr> {
+        let mut out = Vec::with_capacity(candidates.len());
+        for &addr in candidates {
+            if !self.would_loop(addr) && !out.contains(&addr) {
+                out.push(addr);
+            }
+        }
+        out
+    }
+}
+
+/// Parse an IPv4 DNS upstream address (`ip` defaults to port `53`, or `ip:port`).
+pub fn parse_dns_upstream_addr(raw: &str) -> Option<SocketAddr> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(addr) = trimmed.parse::<SocketAddr>() {
+        return if addr.is_ipv4() && addr.port() != 0 {
+            Some(addr)
+        } else {
+            None
+        };
+    }
+    if let Ok(ip) = trimmed.parse::<Ipv4Addr>() {
+        return Some(SocketAddr::new(IpAddr::V4(ip), 53));
+    }
+    None
+}
+
+/// Parse a list of DNS upstream strings (each entry may contain comma/whitespace separated items).
+pub fn parse_dns_upstream_list(entries: &[String]) -> Vec<SocketAddr> {
+    let mut out = Vec::new();
+    for entry in entries {
+        for token in entry.split([',', ' ', '\t']) {
+            if let Some(addr) = parse_dns_upstream_addr(token) {
+                if !out.contains(&addr) {
+                    out.push(addr);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Return the built-in default fallback DNS upstream addresses (`119.29.29.29:53`, `223.5.5.5:53`).
+pub fn default_dns_fallback_upstreams() -> Vec<SocketAddr> {
+    DEFAULT_DNS_FALLBACK_UPSTREAMS
+        .iter()
+        .filter_map(|raw| raw.parse::<SocketAddr>().ok())
+        .collect()
+}
+
+/// Collect all IPv4 addresses assigned to local network interfaces via `libc::getifaddrs`.
+pub fn collect_local_ipv4_addrs() -> HashSet<Ipv4Addr> {
+    let mut addrs = HashSet::new();
+    let mut ifap: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: `getifaddrs` initializes `ifap` on success (return 0) and is freed by `freeifaddrs`.
+    if unsafe { libc::getifaddrs(&mut ifap) } != 0 || ifap.is_null() {
+        return addrs;
+    }
+    let mut cur = ifap;
+    while !cur.is_null() {
+        // SAFETY: `cur` is a valid node in the linked list returned by `getifaddrs`.
+        let ifa = unsafe { &*cur };
+        if !ifa.ifa_addr.is_null() {
+            // SAFETY: `ifa_addr` is non-null.
+            let family = unsafe { (*ifa.ifa_addr).sa_family as i32 };
+            if family == libc::AF_INET {
+                // SAFETY: `ifa_addr` has `AF_INET` family so it points to a `sockaddr_in`.
+                let sin = unsafe { &*(ifa.ifa_addr as *const libc::sockaddr_in) };
+                addrs.insert(Ipv4Addr::from(sin.sin_addr.s_addr.to_ne_bytes()));
+            }
+        }
+        cur = ifa.ifa_next;
+    }
+    // SAFETY: `ifap` was returned by `getifaddrs`.
+    unsafe { libc::freeifaddrs(ifap) };
+    addrs
+}
+
+/// Parse all non-loopback, non-unspecified IPv4 nameservers from resolv.conf content,
+/// preserving order and deduplicating.
 pub fn parse_resolv_conf_ipv4_dns_list(content: &str) -> Vec<SocketAddr> {
     let mut servers = Vec::new();
     for line in content.lines() {
         let line = line.split('#').next().unwrap_or("").trim();
         if let Some(rest) = line.strip_prefix("nameserver") {
-            if let Ok(ip) = rest.trim().parse::<IpAddr>() {
-                if !ip.is_loopback() && ip.is_ipv4() {
-                    let addr = SocketAddr::new(ip, 53);
+            let Some(token) = rest.split_whitespace().next() else {
+                continue;
+            };
+            if let Ok(ip) = token.parse::<Ipv4Addr>() {
+                if !ip.is_loopback() && !ip.is_unspecified() {
+                    let addr = SocketAddr::new(IpAddr::V4(ip), 53);
                     if !servers.contains(&addr) {
                         servers.push(addr);
                     }
@@ -305,9 +469,25 @@ pub fn parse_resolv_conf_ipv4_dns_list(content: &str) -> Vec<SocketAddr> {
     servers
 }
 
+/// Read the first resolv.conf file in `SYSTEM_RESOLV_PATHS` that yields at least one
+/// safe (non-looping) IPv4 nameserver according to `guard`.
+pub fn read_system_dns_upstreams(guard: &DnsLoopGuard) -> Vec<SocketAddr> {
+    for resolv_path in SYSTEM_RESOLV_PATHS {
+        if let Ok(content) = std::fs::read_to_string(resolv_path) {
+            let parsed = parse_resolv_conf_ipv4_dns_list(&content);
+            let safe = guard.filter_safe(&parsed);
+            if !safe.is_empty() {
+                return safe;
+            }
+        }
+    }
+    Vec::new()
+}
+
 /// Read all non-loopback IPv4 nameservers from the host's resolv.conf files.
+#[allow(dead_code)]
 pub fn read_host_resolv_ipv4_dns_list() -> Vec<SocketAddr> {
-    for resolv_path in ["/etc/resolv.conf", "/run/systemd/resolve/resolv.conf"] {
+    for resolv_path in SYSTEM_RESOLV_PATHS {
         if let Ok(content) = std::fs::read_to_string(resolv_path) {
             let servers = parse_resolv_conf_ipv4_dns_list(&content);
             if !servers.is_empty() {
@@ -318,48 +498,47 @@ pub fn read_host_resolv_ipv4_dns_list() -> Vec<SocketAddr> {
     Vec::new()
 }
 
-/// Read the first non-loopback IPv4 nameserver from the host's resolv.conf files.
-pub fn read_host_resolv_ipv4_dns() -> Option<SocketAddr> {
-    read_host_resolv_ipv4_dns_list().into_iter().next()
+/// Resolve active DNS upstreams by priority without forcibly mixing in public fallback DNS:
+/// 1. User-configured upstreams (after loop filtering)
+/// 2. System-configured DNS upstreams (after loop filtering)
+/// 3. Configured fallback upstreams (default: DNSPod + Aliyun DNS, after loop filtering)
+pub fn resolve_dns_upstreams(
+    user_configured: &[SocketAddr],
+    system_candidates: &[SocketAddr],
+    fallback_configured: &[SocketAddr],
+    guard: &DnsLoopGuard,
+) -> ResolvedDnsUpstreams {
+    let safe_user = guard.filter_safe(user_configured);
+    if !safe_user.is_empty() {
+        return ResolvedDnsUpstreams {
+            upstreams: safe_user,
+            source: DnsUpstreamSource::User,
+        };
+    }
+    let safe_system = guard.filter_safe(system_candidates);
+    if !safe_system.is_empty() {
+        return ResolvedDnsUpstreams {
+            upstreams: safe_system,
+            source: DnsUpstreamSource::System,
+        };
+    }
+    let safe_fallback = guard.filter_safe(fallback_configured);
+    ResolvedDnsUpstreams {
+        upstreams: safe_fallback,
+        source: DnsUpstreamSource::Fallback,
+    }
 }
 
-/// Build an ordered, deduplicated DNS upstream list:
-/// primary -> extras (e.g. secondary host resolv.conf entries) -> built-in public fallbacks.
-pub fn build_dns_upstream_list(primary: SocketAddr, extras: &[SocketAddr]) -> Vec<SocketAddr> {
-    let mut list = Vec::with_capacity(1 + extras.len() + FALLBACK_DNS_UPSTREAMS.len());
-    list.push(primary);
-    for &addr in extras {
-        if !list.contains(&addr) {
-            list.push(addr);
-        }
+/// Format a list of DNS upstream addresses for display/status APIs.
+pub fn format_dns_upstream_list(upstreams: &[SocketAddr]) -> String {
+    if upstreams.is_empty() {
+        return "-".to_string();
     }
-    for raw in FALLBACK_DNS_UPSTREAMS {
-        if let Ok(addr) = raw.parse::<SocketAddr>() {
-            if !list.contains(&addr) {
-                list.push(addr);
-            }
-        }
-    }
-    list
-}
-
-/// Choose a safe DNS upstream address.
-///
-/// In generic Linux host mode (`is_local_host == true`), if the configured upstream is a
-/// loopback stub (such as `127.0.0.53:53`) or just the built-in default (`119.29.29.29:53`),
-/// prefer the host's actual non-loopback IPv4 DNS from `/etc/resolv.conf` (so intranet/LAN
-/// domains continue to resolve via local DNS), falling back to `119.29.29.29:53`.
-pub fn resolve_safe_dns_upstream(configured: &str, is_local_host: bool) -> SocketAddr {
-    let fallback: SocketAddr = DEFAULT_DNS_UPSTREAM.parse().unwrap();
-    let trimmed = configured.trim();
-    let parsed = trimmed.parse::<SocketAddr>().unwrap_or(fallback);
-    if !is_local_host {
-        return parsed;
-    }
-    if parsed.ip().is_loopback() || trimmed.is_empty() || trimmed == DEFAULT_DNS_UPSTREAM {
-        return read_host_resolv_ipv4_dns().unwrap_or(fallback);
-    }
-    parsed
+    upstreams
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Unlock CPU affinity so the process can utilize all online cores (0..num_cpus),
@@ -1764,72 +1943,127 @@ mod tests {
     }
 
     #[test]
-    fn test_resolve_safe_dns_upstream() {
-        assert_eq!(
-            resolve_safe_dns_upstream("223.5.5.5:53", true),
-            "223.5.5.5:53".parse::<SocketAddr>().unwrap()
-        );
-        // In gateway mode, loopback is preserved as configured
-        assert_eq!(
-            resolve_safe_dns_upstream("127.0.0.1:53", false),
-            "127.0.0.1:53".parse::<SocketAddr>().unwrap()
-        );
-        // In local host mode, loopback stub must never be returned
-        let resolved = resolve_safe_dns_upstream("127.0.0.53:53", true);
-        assert!(!resolved.ip().is_loopback());
-        // In local host mode, default upstream should prefer host resolv.conf if present
-        let resolved_default = resolve_safe_dns_upstream(DEFAULT_DNS_UPSTREAM, true);
-        assert!(!resolved_default.ip().is_loopback());
-        // In gateway mode, default upstream is preserved as-is
-        assert_eq!(
-            resolve_safe_dns_upstream(DEFAULT_DNS_UPSTREAM, false),
-            DEFAULT_DNS_UPSTREAM.parse::<SocketAddr>().unwrap()
-        );
+    fn test_dns_loop_guard_filters_self_loopback_unspecified_and_lan_ip() {
+        let mut local_ips = HashSet::new();
+        local_ips.insert(Ipv4Addr::new(192, 168, 1, 1));
+        local_ips.insert(Ipv4Addr::new(198, 51, 100, 2));
+
+        // Router/gateway mode listening on 0.0.0.0:15353
+        let guard = DnsLoopGuard::new("0.0.0.0:15353".parse().unwrap(), local_ips.clone());
+        assert!(guard.would_loop("127.0.0.1:53".parse().unwrap()));
+        assert!(guard.would_loop("127.0.0.53:53".parse().unwrap()));
+        assert!(guard.would_loop("0.0.0.0:53".parse().unwrap()));
+        assert!(guard.would_loop("0.0.0.0:15353".parse().unwrap()));
+        assert!(guard.would_loop("192.168.1.1:53".parse().unwrap()));
+        assert!(guard.would_loop("192.168.1.1:15353".parse().unwrap()));
+        assert!(guard.would_loop("198.51.100.2:53".parse().unwrap()));
+        assert!(guard.would_loop("[::1]:53".parse().unwrap()));
+        assert!(!guard.would_loop("10.0.0.53:53".parse().unwrap()));
+        assert!(!guard.would_loop("192.168.1.2:53".parse().unwrap()));
+        assert!(!guard.would_loop("192.168.1.1:5353".parse().unwrap()));
+
+        // Host mode listening on 127.0.0.1:15353
+        let host_guard = DnsLoopGuard::new("127.0.0.1:15353".parse().unwrap(), local_ips);
+        assert!(host_guard.would_loop("127.0.0.1:15353".parse().unwrap()));
+        assert!(host_guard.would_loop("127.0.0.53:53".parse().unwrap()));
+        assert!(host_guard.would_loop("0.0.0.0:53".parse().unwrap()));
+        assert!(host_guard.would_loop("198.51.100.2:53".parse().unwrap()));
+        assert!(!host_guard.would_loop("10.0.0.53:53".parse().unwrap()));
     }
 
     #[test]
-    fn test_parse_resolv_conf_ipv4_dns_list() {
+    fn test_resolve_dns_upstreams_priority_and_fallback() {
+        let mut local_ips = HashSet::new();
+        local_ips.insert(Ipv4Addr::new(192, 168, 1, 1));
+        let guard = DnsLoopGuard::new("0.0.0.0:15353".parse().unwrap(), local_ips);
+        let defaults = default_dns_fallback_upstreams();
+        assert_eq!(
+            defaults,
+            vec![
+                "119.29.29.29:53".parse::<SocketAddr>().unwrap(),
+                "223.5.5.5:53".parse::<SocketAddr>().unwrap(),
+            ]
+        );
+
+        // 1. User configured overrides system and fallback (no public DNS appended)
+        let user = vec!["198.51.100.10:53".parse().unwrap()];
+        let sys = vec!["198.51.100.20:53".parse().unwrap()];
+        let res = resolve_dns_upstreams(&user, &sys, &defaults, &guard);
+        assert_eq!(res.source, DnsUpstreamSource::User);
+        assert_eq!(res.upstreams, user);
+
+        // 2. System DNS (DHCP/static/multiple) used when user not set (no public DNS appended)
+        let multi_sys = vec![
+            "127.0.0.53:53".parse().unwrap(),
+            "192.168.1.1:53".parse().unwrap(),
+            "10.0.0.53:53".parse().unwrap(),
+            "10.0.0.54:53".parse().unwrap(),
+        ];
+        let res = resolve_dns_upstreams(&[], &multi_sys, &defaults, &guard);
+        assert_eq!(res.source, DnsUpstreamSource::System);
+        assert_eq!(
+            res.upstreams,
+            vec![
+                "10.0.0.53:53".parse::<SocketAddr>().unwrap(),
+                "10.0.0.54:53".parse::<SocketAddr>().unwrap(),
+            ]
+        );
+
+        // 3. Router LAN DNS pointing to self -> filtered -> falls back to built-in defaults
+        let self_only = vec![
+            "127.0.0.1:53".parse().unwrap(),
+            "0.0.0.0:53".parse().unwrap(),
+            "192.168.1.1:53".parse().unwrap(),
+        ];
+        let res = resolve_dns_upstreams(&[], &self_only, &defaults, &guard);
+        assert_eq!(res.source, DnsUpstreamSource::Fallback);
+        assert_eq!(res.upstreams, defaults);
+
+        // 4. User can replace or completely remove fallback list
+        let custom_fb = vec!["198.51.100.53:53".parse().unwrap()];
+        let res = resolve_dns_upstreams(&[], &self_only, &custom_fb, &guard);
+        assert_eq!(res.source, DnsUpstreamSource::Fallback);
+        assert_eq!(res.upstreams, custom_fb);
+
+        let res_empty = resolve_dns_upstreams(&[], &self_only, &[], &guard);
+        assert_eq!(res_empty.source, DnsUpstreamSource::Fallback);
+        assert!(res_empty.upstreams.is_empty());
+    }
+
+    #[test]
+    fn test_parse_dns_upstream_list_and_resolv_conf() {
+        let parsed = parse_dns_upstream_list(&[
+            "198.51.100.10, 198.51.100.20:5353".to_string(),
+            "198.51.100.10".to_string(),
+            "invalid".to_string(),
+            "192.0.2.1:0".to_string(),
+            "2001:db8::1".to_string(),
+        ]);
+        assert_eq!(
+            parsed,
+            vec![
+                "198.51.100.10:53".parse::<SocketAddr>().unwrap(),
+                "198.51.100.20:5353".parse::<SocketAddr>().unwrap(),
+            ]
+        );
+
         let content = r#"
 # comment
 nameserver 127.0.0.53
+nameserver 0.0.0.0
 nameserver 198.51.100.10 # primary
 nameserver 198.51.100.20
 nameserver 2001:db8::1
 nameserver 198.51.100.10
 nameserver 192.0.2.53
 "#;
-        let parsed = parse_resolv_conf_ipv4_dns_list(content);
+        let resolv = parse_resolv_conf_ipv4_dns_list(content);
         assert_eq!(
-            parsed,
+            resolv,
             vec![
                 "198.51.100.10:53".parse::<SocketAddr>().unwrap(),
                 "198.51.100.20:53".parse::<SocketAddr>().unwrap(),
                 "192.0.2.53:53".parse::<SocketAddr>().unwrap(),
-            ]
-        );
-    }
-
-    #[test]
-    fn test_build_dns_upstream_list_deduplicates_and_appends_fallbacks() {
-        let p: SocketAddr = "198.51.100.10:53".parse().unwrap();
-        let e1: SocketAddr = "198.51.100.10:53".parse().unwrap();
-        let e2: SocketAddr = "223.5.5.5:53".parse().unwrap();
-        let list = build_dns_upstream_list(p, &[e1, e2]);
-        assert_eq!(
-            list,
-            vec![
-                "198.51.100.10:53".parse::<SocketAddr>().unwrap(),
-                "223.5.5.5:53".parse::<SocketAddr>().unwrap(),
-                "114.114.114.114:53".parse::<SocketAddr>().unwrap(),
-            ]
-        );
-
-        let fallback_primary: SocketAddr = "223.5.5.5:53".parse().unwrap();
-        assert_eq!(
-            build_dns_upstream_list(fallback_primary, &[]),
-            vec![
-                "223.5.5.5:53".parse::<SocketAddr>().unwrap(),
-                "114.114.114.114:53".parse::<SocketAddr>().unwrap(),
             ]
         );
     }

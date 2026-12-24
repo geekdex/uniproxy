@@ -1111,6 +1111,13 @@ function renderNetworkTopology(s, upRate, downRate) {
   const tcpV6Port = topo ? topo.tcp_v6_port : null;
   const dnsUpstream = topo ? topo.dns_upstream : '-';
   const dnsUpstreamV6 = topo && topo.dns_upstream_v6 ? topo.dns_upstream_v6 : '';
+  const dnsSourceMap = {
+    user: '手动配置',
+    system: '系统 DNS',
+    fallback: '默认兜底'
+  };
+  const dnsSourceKey = topo && topo.dns_upstream_source ? topo.dns_upstream_source : 'system';
+  const dnsSourceLabel = dnsSourceMap[dnsSourceKey] || '系统 DNS';
   const fakeipCidr = topo ? topo.fakeip_cidr : '198.19.240.0/20';
 
   const wanRates = topo ? calcWanTrafficRates(topo.wan_rx_bytes, topo.wan_tx_bytes) : null;
@@ -1159,7 +1166,7 @@ function renderNetworkTopology(s, upRate, downRate) {
   const appHint = isGateway
     ? `局域网设备（${lanIf || 'LAN'}）：仅 UDP 53（透明代理开启时）与目标为 Fake-IP / 代理 CIDR 的 TCP 连接会被防火墙导入 UniProxy；普通直连 IP 直接走路由器原厂转发。`
     : `本机应用（${appIdentity}）：仅 UDP 53（透明代理开启时）、目标为 Fake-IP / 代理 CIDR 的 TCP 连接及手动配置的混合代理流量进入 UniProxy；其余直连 IP 由内核直接放行。`;
-  const dnsHint = `UniProxy DNS (:${dnsPort})：透明代理开启时接管 UDP 53。命中代理域名返回 ${fakeipCidr} 虚拟 IP 并导向透明代理；直连/未命中域名透传上游 ${dnsUpstream} 返回真实 IP，后续连接走上方直连通道。`;
+  const dnsHint = `UniProxy DNS (:${dnsPort})：透明代理开启时接管 UDP 53。命中代理域名返回 ${fakeipCidr} 虚拟 IP 并导向透明代理；直连/未命中域名按“手动配置 → 系统 DNS → 默认兜底”优先级透传上游 ${dnsUpstream}（当前来源：${dnsSourceLabel}），自动过滤回环与自身监听地址避免死循环，并支持超时快速切换、健康冷却与 UDP 截断 TCP 回退。`;
   const directTitle = isRouter
     ? '路由器 NPU / 硬件转发'
     : (isGateway ? '内核直连转发' : '本机内核直连');
@@ -1199,7 +1206,7 @@ function renderNetworkTopology(s, upRate, downRate) {
         <span class="badge ${tproxyActive ? 'ok' : 'warn'}">${tproxyActive ? '劫持 UDP 53' : '未劫持'}</span>
       </div>
       <div class="topo-node-meta">${esc(fakeipCidr)}</div>
-      <div class="topo-node-meta">上游 ${esc(dnsUpstream)}</div>
+      <div class="topo-node-meta" title="${esc(dnsSourceLabel + ' · ' + dnsUpstream)}">上游(${esc(dnsSourceLabel)}) ${esc(dnsUpstream)}</div>
     </div>
   `;
 

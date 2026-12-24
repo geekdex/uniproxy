@@ -28,8 +28,9 @@
 
 ```mermaid
 flowchart LR
-    APP["Local Apps / LAN Devices"] -->|"UDP 53"| DNS["uniproxy DNS (:15353)"]
-    DNS -->|"Direct domain -> upstream real IP"| DIRECT["Kernel Direct / Router NPU Offload (0% CPU)"]
+    APP["Local Apps / LAN Devices"] -->|"UDP 53"| DNS["uniproxy DNS (:15353)<br/>Loop Guard · Failover"]
+    DNS -->|"Direct domain -> real IP"| UPSTREAM["Upstream DNS<br/>User -> System DNS -> Configurable Fallback"]
+    UPSTREAM --> DIRECT["Kernel Direct / Router NPU Offload (0% CPU)"]
     DNS -->|"Proxied domain -> Fake-IP (198.19.240.x)"| TPROXY["uniproxy TProxy (:12345)"]
     APP -->|"Direct IP"| DIRECT
     APP -->|"Fake-IP / Proxy CIDR (TCP)"| TPROXY --> OUT["VLESS / Trojan / SS / Hy2 / WG / OVPN / SOCKS5 / HTTP(S)"]
@@ -38,6 +39,7 @@ flowchart LR
 
 - **Routers / Gateways**: Intercepts forwarded traffic via `PREROUTING -i <lan_if>`; unmatched traffic never enters userspace.
 - **Generic Linux Hosts**: Intercepts local outbound traffic via `OUTPUT`; outbound dials are tagged with `SO_MARK` to prevent routing loops.
+- **DNS Upstreams & Loop Protection**: Resolves upstreams in strict priority order: explicit user config (`--dns-upstream` / `state.json`) → system DNS (`/etc/resolv.conf`, `systemd-resolved`, OpenWrt `resolv.conf.auto`) → configurable default fallback (`119.29.29.29:53`, `223.5.5.5:53`, replaceable or removable via `--dns-fallback`). Automatically filters out self-listen addresses, `127.0.0.1`, `0.0.0.0`, and local/LAN interface IPs on port 53 to eliminate DNS loops, with 1.5s failover, unhealthy cooldown, 4096-byte buffers, and TCP fallback on truncated UDP replies (`TC=1`).
 
 ---
 

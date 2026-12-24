@@ -180,6 +180,9 @@ pub struct AppState {
     pub lan_if: String,
     pub dns_port: u16,
     pub dns_upstream: String,
+    pub dns_upstreams_cfg: Vec<String>,
+    pub dns_fallback_upstreams_cfg: Option<Vec<String>>,
+    pub dns_runtime: Arc<RwLock<crate::routing::dns::DnsRuntimeInfo>>,
     pub tcp_port: u16,
     pub tcp_v6_port: Option<u16>,
     pub mixed_listen_ip: std::net::IpAddr,
@@ -276,6 +279,12 @@ impl AppState {
             lan_if,
             dns_port,
             dns_upstream: crate::sys::DEFAULT_DNS_UPSTREAM.to_string(),
+            dns_upstreams_cfg: Vec::new(),
+            dns_fallback_upstreams_cfg: None,
+            dns_runtime: Arc::new(RwLock::new(crate::routing::dns::DnsRuntimeInfo {
+                upstreams: Vec::new(),
+                source: "system",
+            })),
             tcp_port,
             tcp_v6_port: None,
             mixed_listen_ip: std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
@@ -339,6 +348,18 @@ impl AppState {
         if !upstream.trim().is_empty() {
             self.dns_upstream = upstream;
         }
+        self
+    }
+
+    pub fn with_dns_config(
+        mut self,
+        dns_upstreams: Vec<String>,
+        dns_fallback_upstreams: Option<Vec<String>>,
+        dns_runtime: Arc<RwLock<crate::routing::dns::DnsRuntimeInfo>>,
+    ) -> Self {
+        self.dns_upstreams_cfg = dns_upstreams;
+        self.dns_fallback_upstreams_cfg = dns_fallback_upstreams;
+        self.dns_runtime = dns_runtime;
         self
     }
 
@@ -565,6 +586,8 @@ impl AppState {
                 speedtest_target: self.speedtest_target.read().unwrap().clone(),
                 ip_preference: *self.ip_preference.read().unwrap(),
                 mixed_enabled: self.mixed_enabled.load(Ordering::Relaxed),
+                dns_upstreams: self.dns_upstreams_cfg.clone(),
+                dns_fallback_upstreams: self.dns_fallback_upstreams_cfg.clone(),
             };
             if let Err(e) = save_state_atomic(path, &saved) {
                 eprintln!("[state] save {} failed: {}", path, e);

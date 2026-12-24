@@ -161,6 +161,8 @@ struct NetworkTopologyView {
     #[serde(skip_serializing_if = "Option::is_none")]
     tcp_v6_port: Option<u16>,
     dns_upstream: String,
+    dns_upstreams: Vec<String>,
+    dns_upstream_source: &'static str,
     fakeip_cidr: &'static str,
 }
 
@@ -939,12 +941,20 @@ async fn handle_http(mut stream: TcpStream, state: Arc<AppState>) -> io::Result<
             let total_cidrs = state.ip_rules.total_cidrs();
             let (with_logs, log_limit, with_topo) = parse_status_query_params(raw_path);
             let network_topology = if with_topo {
+                let dns_info = state.dns_runtime.read().unwrap().clone();
+                let dns_upstream_str = if dns_info.upstreams.is_empty() {
+                    state.dns_upstream.clone()
+                } else {
+                    dns_info.display_string()
+                };
                 Some(NetworkTopologyView {
                     net: collect_network_topology(state.tproxy_lan_if()),
                     dns_port: state.dns_port,
                     tcp_port: state.tcp_port,
                     tcp_v6_port: state.tcp_v6_port,
-                    dns_upstream: state.dns_upstream.clone(),
+                    dns_upstream: dns_upstream_str,
+                    dns_upstreams: dns_info.upstreams,
+                    dns_upstream_source: dns_info.source,
                     fakeip_cidr: "198.19.240.0/20",
                 })
             } else {

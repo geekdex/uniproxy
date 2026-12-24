@@ -28,8 +28,9 @@
 
 ```mermaid
 flowchart LR
-    APP["本机应用 / 局域网设备"] -->|"UDP 53"| DNS["uniproxy DNS (:15353)"]
-    DNS -->|"直连域名 → 上游真实 IP"| DIRECT["内核直连 / 路由器 NPU 硬件转发 (0% CPU)"]
+    APP["本机应用 / 局域网设备"] -->|"UDP 53"| DNS["uniproxy DNS (:15353)<br/>回环过滤 · 故障转移"]
+    DNS -->|"直连域名 → 真实 IP"| UPSTREAM["上游 DNS<br/>手动配置 → 系统 DNS → 默认兜底"]
+    UPSTREAM --> DIRECT["内核直连 / 路由器 NPU 硬件转发 (0% CPU)"]
     DNS -->|"代理域名 → Fake-IP (198.19.240.x)"| TPROXY["uniproxy 透明代理 (:12345)"]
     APP -->|"直连 IP"| DIRECT
     APP -->|"Fake-IP / 代理 CIDR (TCP)"| TPROXY --> OUT["VLESS / Trojan / SS / Hy2 / WG / OVPN / SOCKS5 / HTTP(S)"]
@@ -38,6 +39,7 @@ flowchart LR
 
 - **路由器 / 网关**：通过 `PREROUTING -i <lan_if>` 拦截转发流量，未命中规则的流量不进用户态。
 - **普通 Linux 主机**：通过 `OUTPUT` 链拦截本机出站流量，出站拨号自动打 `SO_MARK` 放行，无回环。
+- **DNS 上游与防回环**：默认遵循“手动配置（`--dns-upstream` / `state.json`）→ 系统 DNS（`/etc/resolv.conf`、`systemd-resolved`、OpenWrt `resolv.conf.auto`）→ 可配置默认兜底（`119.29.29.29:53`、`223.5.5.5:53`，可通过 `--dns-fallback` 替换或清空）”优先级；自动过滤自身监听地址、`127.0.0.1`、`0.0.0.0` 及本机/LAN 地址 `:53`，杜绝 DNS 死循环，并支持 1.5s 超时切换、异常节点冷却、4096 字节缓冲及 UDP 截断（TC=1）TCP 回退。
 
 ---
 

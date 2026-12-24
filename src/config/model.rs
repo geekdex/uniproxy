@@ -784,6 +784,15 @@ pub struct SavedState {
     pub ip_preference: IpPreference,
     #[serde(default)]
     pub mixed_enabled: bool,
+    /// Optional explicit DNS upstream list overriding system DNS (e.g. `["10.0.0.53:53"]`).
+    /// Empty means follow system DNS automatically with loop protection.
+    #[serde(default)]
+    pub dns_upstreams: Vec<String>,
+    /// Optional override for built-in default fallback DNS upstreams.
+    /// `None` uses default `["119.29.29.29:53", "223.5.5.5:53"]`; `Some([])` disables fallback;
+    /// `Some([...])` completely replaces the built-in fallback list.
+    #[serde(default)]
+    pub dns_fallback_upstreams: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
