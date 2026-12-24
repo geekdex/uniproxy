@@ -295,6 +295,107 @@ struct UpdateGroupsReq {
 }
 
 #[derive(Deserialize)]
+struct UpdateDnsConfigReq {
+    #[serde(default)]
+    user_upstreams: Vec<String>,
+    #[serde(default)]
+    fallback_upstreams: Option<Vec<String>>,
+}
+
+const MAX_DNS_CONFIG_ITEMS: usize = 2;
+
+fn strip_default_dns_port(raw: &str) -> String {
+    let trimmed = raw.trim();
+    trimmed.strip_suffix(":53").unwrap_or(trimmed).to_string()
+}
+
+fn validate_dns_ips_strict(
+    raw_entries: &[String],
+    guard: Option<&crate::sys::DnsLoopGuard>,
+    label: &str,
+) -> Result<(Vec<String>, Vec<std::net::SocketAddr>), String> {
+    let mut normalized = Vec::new();
+    let mut addrs = Vec::new();
+    for entry in raw_entries {
+        for token in entry.split(',') {
+            let trimmed = token.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(ip) = trimmed.parse::<std::net::Ipv4Addr>() else {
+                return Err(format!(
+                    "{label}仅接受纯 IPv4 地址（无需填 :53）：{trimmed}（多个用英文逗号隔开）"
+                ));
+            };
+            let addr = std::net::SocketAddr::new(std::net::IpAddr::V4(ip), 53);
+            if let Some(g) = guard {
+                if g.would_loop(addr) {
+                    return Err(format!(
+                        "{label} {ip} 可能引起 DNS 查询回环（本机/回环/0.0.0.0/自身监听地址），已拒绝"
+                    ));
+                }
+            }
+            if !addrs.contains(&addr) {
+                addrs.push(addr);
+                normalized.push(ip.to_string());
+                if addrs.len() > MAX_DNS_CONFIG_ITEMS {
+                    return Err(format!(
+                        "{label}最多填写 {MAX_DNS_CONFIG_ITEMS} 个 IPv4 地址，请精简后再保存"
+                    ));
+                }
+            }
+        }
+    }
+    Ok((normalized, addrs))
+}
+
+fn build_dns_status_json(state: &AppState) -> String {
+    let info = state.dns_runtime.read().unwrap().clone();
+    let user_cfg: Vec<String> = state
+        .dns_upstreams_cfg
+        .read()
+        .unwrap()
+        .iter()
+        .map(|s| strip_default_dns_port(s))
+        .collect();
+    let fallback_cfg: Option<Vec<String>> = state
+        .dns_fallback_upstreams_cfg
+        .read()
+        .unwrap()
+        .as_ref()
+        .map(|list| list.iter().map(|s| strip_default_dns_port(s)).collect());
+    let active_upstreams: Vec<String> = info
+        .upstreams
+        .iter()
+        .map(|s| strip_default_dns_port(s))
+        .collect();
+    let system_upstreams: Vec<String> = info
+        .system_upstreams
+        .iter()
+        .map(|s| strip_default_dns_port(s))
+        .collect();
+    let default_fallback: Vec<String> = crate::sys::DEFAULT_DNS_FALLBACK_UPSTREAMS
+        .iter()
+        .map(|s| strip_default_dns_port(s))
+        .collect();
+    let listen_addr = if info.listen_addr.is_empty() {
+        format!(":{}", state.dns_port)
+    } else {
+        info.listen_addr
+    };
+    serde_json::json!({
+        "listen_addr": listen_addr,
+        "active_upstreams": active_upstreams,
+        "source": info.source,
+        "system_upstreams": system_upstreams,
+        "user_upstreams": user_cfg,
+        "fallback_upstreams": fallback_cfg,
+        "default_fallback_upstreams": default_fallback,
+    })
+    .to_string()
+}
+
+#[derive(Deserialize)]
 struct UpdateIpGroupsReq {
     ip_groups: Vec<IpGroup>,
 }
@@ -1694,6 +1795,117 @@ async fn handle_http(mut stream: TcpStream, state: Arc<AppState>) -> io::Result<
             let j = serde_json::json!({"ok": true, "results": results}).to_string();
             write_response(&mut stream, "200 OK", "application/json", j.as_bytes()).await
         }
+        ("GET", "/api/dns") => {
+            let j = build_dns_status_json(&state);
+            write_response(&mut stream, "200 OK", "application/json", j.as_bytes()).await
+        }
+        ("POST", "/api/dns") => match serde_json::from_slice::<UpdateDnsConfigReq>(body) {
+            Ok(req) => {
+                let guard_opt = state.dns_loop_guard.read().unwrap().clone();
+                let (user_norm, user_addrs) = match validate_dns_ips_strict(
+                    &req.user_upstreams,
+                    guard_opt.as_deref(),
+                    "手动上游",
+                ) {
+                    Ok(v) => v,
+                    Err(msg) => {
+                        let j = serde_json::json!({"ok": false, "error": msg}).to_string();
+                        return write_response(
+                            &mut stream,
+                            "400 Bad Request",
+                            "application/json",
+                            j.as_bytes(),
+                        )
+                        .await;
+                    }
+                };
+                let (fb_cfg_save, fb_addrs) = match req.fallback_upstreams {
+                    Some(raw_fb) => {
+                        match validate_dns_ips_strict(&raw_fb, guard_opt.as_deref(), "兜底 DNS") {
+                            Ok((norm, addrs)) => (Some(norm), addrs),
+                            Err(msg) => {
+                                let j = serde_json::json!({"ok": false, "error": msg}).to_string();
+                                return write_response(
+                                    &mut stream,
+                                    "400 Bad Request",
+                                    "application/json",
+                                    j.as_bytes(),
+                                )
+                                .await;
+                            }
+                        }
+                    }
+                    None => (None, crate::sys::default_dns_fallback_upstreams()),
+                };
+
+                // Probe every user-provided DNS IP (deduplicated) to confirm it responds before saving
+                let mut probed = std::collections::HashSet::new();
+                for (label, list) in [
+                    ("手动上游", user_addrs.as_slice()),
+                    ("兜底 DNS", fb_addrs.as_slice()),
+                ] {
+                    if label == "兜底 DNS" && fb_cfg_save.is_none() {
+                        continue;
+                    }
+                    for &addr in list {
+                        if !probed.insert(addr) {
+                            continue;
+                        }
+                        if let Err(err) = crate::routing::dns::probe_dns_upstream(
+                            addr,
+                            std::time::Duration::from_millis(1500),
+                        )
+                        .await
+                        {
+                            let msg = format!("{label} {} 校验失败：{}", addr.ip(), err);
+                            let j = serde_json::json!({"ok": false, "error": msg}).to_string();
+                            return write_response(
+                                &mut stream,
+                                "400 Bad Request",
+                                "application/json",
+                                j.as_bytes(),
+                            )
+                            .await;
+                        }
+                    }
+                }
+
+                *state.dns_upstreams_cfg.write().unwrap() = user_norm;
+                *state.dns_fallback_upstreams_cfg.write().unwrap() = fb_cfg_save;
+                *state.dns_dynamic_cfg.write().unwrap() = crate::routing::dns::DnsDynamicConfig {
+                    user_upstreams: user_addrs.clone(),
+                    fallback_upstreams: fb_addrs.clone(),
+                };
+                if let Some(ref g) = guard_opt {
+                    let sys_candidates = crate::sys::read_system_dns_upstreams(g);
+                    let resolved = crate::sys::resolve_dns_upstreams(
+                        &user_addrs,
+                        &sys_candidates,
+                        &fb_addrs,
+                        g,
+                    );
+                    let listen = state.dns_runtime.read().unwrap().listen_addr.clone();
+                    *state.dns_runtime.write().unwrap() =
+                        crate::routing::dns::DnsRuntimeInfo::from_resolved(&resolved)
+                            .with_context(listen, sys_candidates);
+                }
+                state.dns_config_notify.notify_one();
+                state.persist_state();
+
+                let j = build_dns_status_json(&state);
+                write_response(&mut stream, "200 OK", "application/json", j.as_bytes()).await
+            }
+            Err(e) => {
+                let j = serde_json::json!({"ok": false, "error": e.to_string()}).to_string();
+                write_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "application/json",
+                    j.as_bytes(),
+                )
+                .await
+            }
+        },
         ("GET", "/api/groups") => {
             let groups = state.rules.get_groups();
             let duplicates = find_duplicate_domains(&groups);
@@ -2944,5 +3156,89 @@ mod tests {
         assert!(resp_topo.contains("\"network_topology\""));
         assert!(resp_topo.contains("\"fakeip_cidr\":\"198.19.240.0/20\""));
         assert!(resp_topo.contains("\"deploy_mode\""));
+    }
+
+    #[tokio::test]
+    async fn test_api_dns_get_and_post_validation_and_live_update() {
+        let mut local_ips = std::collections::HashSet::new();
+        local_ips.insert(std::net::Ipv4Addr::new(192, 168, 1, 1));
+        let guard = Arc::new(crate::sys::DnsLoopGuard::new(
+            "0.0.0.0:15353".parse().unwrap(),
+            local_ips,
+        ));
+        let state = make_test_state();
+        *state.dns_loop_guard.write().unwrap() = Some(guard);
+        let sid = state.create_session();
+
+        // GET /api/dns returns current status + default fallback (pure IPs, no :53)
+        let req_get = format!(
+            "GET /api/dns HTTP/1.1\r\nHost: localhost\r\nCookie: {}={}\r\n\r\n",
+            SESSION_COOKIE_NAME, sid
+        );
+        let resp_get = send_raw_http(Arc::clone(&state), &req_get).await;
+        assert!(resp_get.starts_with("HTTP/1.1 200 OK"));
+        assert!(
+            resp_get.contains("\"default_fallback_upstreams\":[\"119.29.29.29\",\"223.5.5.5\"]")
+        );
+
+        // Reject port suffix (:53)
+        let body_port = r#"{"user_upstreams":["198.51.100.10:53"],"fallback_upstreams":[]}"#;
+        let req_port = format!(
+            "POST /api/dns HTTP/1.1\r\nHost: localhost\r\nCookie: {}={}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            SESSION_COOKIE_NAME,
+            sid,
+            body_port.len(),
+            body_port
+        );
+        let resp_port = send_raw_http(Arc::clone(&state), &req_port).await;
+        assert!(resp_port.starts_with("HTTP/1.1 400 Bad Request"));
+        assert!(resp_port.contains("纯 IPv4"));
+
+        // Reject more than 2 items
+        let body_three = r#"{"user_upstreams":["198.51.100.10,198.51.100.11,198.51.100.12"],"fallback_upstreams":[]}"#;
+        let req_three = format!(
+            "POST /api/dns HTTP/1.1\r\nHost: localhost\r\nCookie: {}={}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            SESSION_COOKIE_NAME,
+            sid,
+            body_three.len(),
+            body_three
+        );
+        let resp_three = send_raw_http(Arc::clone(&state), &req_three).await;
+        assert!(resp_three.starts_with("HTTP/1.1 400 Bad Request"));
+        assert!(resp_three.contains("最多填写 2 个"));
+
+        // Reject looping address (127.0.0.1 / 0.0.0.0 / router LAN IP)
+        for bad_ip in ["127.0.0.1", "0.0.0.0", "192.168.1.1"] {
+            let body = format!(
+                r#"{{"user_upstreams":["{}"],"fallback_upstreams":[]}}"#,
+                bad_ip
+            );
+            let req_bad = format!(
+                "POST /api/dns HTTP/1.1\r\nHost: localhost\r\nCookie: {}={}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                SESSION_COOKIE_NAME,
+                sid,
+                body.len(),
+                body
+            );
+            let resp_bad = send_raw_http(Arc::clone(&state), &req_bad).await;
+            assert!(
+                resp_bad.starts_with("HTTP/1.1 400 Bad Request"),
+                "expected 400 for {bad_ip}, got: {resp_bad}"
+            );
+            assert!(resp_bad.contains("回环"));
+        }
+
+        // Empty user + empty fallback saves cleanly without probing
+        let body_empty = r#"{"user_upstreams":[],"fallback_upstreams":[]}"#;
+        let req_empty = format!(
+            "POST /api/dns HTTP/1.1\r\nHost: localhost\r\nCookie: {}={}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            SESSION_COOKIE_NAME,
+            sid,
+            body_empty.len(),
+            body_empty
+        );
+        let resp_empty = send_raw_http(Arc::clone(&state), &req_empty).await;
+        assert!(resp_empty.starts_with("HTTP/1.1 200 OK"));
+        assert!(resp_empty.contains("\"fallback_upstreams\":[]"));
     }
 }

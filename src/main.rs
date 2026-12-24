@@ -416,9 +416,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             &loop_guard,
         );
         let dns_upstream_display = sys::format_dns_upstream_list(&initial_dns.upstreams);
-        let dns_runtime = Arc::new(std::sync::RwLock::new(dns::DnsRuntimeInfo::from_resolved(
-            &initial_dns,
-        )));
+        let dns_runtime = Arc::new(std::sync::RwLock::new(
+            dns::DnsRuntimeInfo::from_resolved(&initial_dns)
+                .with_context(dns_bound.to_string(), system_dns_candidates),
+        ));
+        let dns_dynamic_cfg = Arc::new(std::sync::RwLock::new(dns::DnsDynamicConfig {
+            user_upstreams: user_dns_upstreams,
+            fallback_upstreams: fallback_dns_upstreams,
+        }));
+        let dns_config_notify = Arc::new(tokio::sync::Notify::new());
 
         let state = Arc::new(
             AppState::new(
@@ -443,6 +449,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .with_dns_config(
                 saved_dns_upstreams,
                 saved_dns_fallback_upstreams,
+                Arc::clone(&dns_dynamic_cfg),
+                Arc::clone(&dns_config_notify),
+                Arc::clone(&loop_guard),
                 Arc::clone(&dns_runtime),
             ),
         );
@@ -455,13 +464,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         let is_local_host = state.tproxy_lan_if().is_none();
-        let refresh_system_dns = user_dns_upstreams.is_empty();
         let dns_cfg = dns::DnsServerConfig {
             initial: initial_dns,
-            user_upstreams: user_dns_upstreams,
-            fallback_upstreams: fallback_dns_upstreams,
+            dynamic_config: dns_dynamic_cfg,
+            config_notify: dns_config_notify,
             loop_guard,
-            refresh_system_dns,
             runtime_info: dns_runtime,
         };
         let dns_task = tokio::spawn(async move {

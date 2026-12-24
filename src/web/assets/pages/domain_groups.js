@@ -969,8 +969,130 @@ async function saveDomainGroups() {
   }
 }
 
+let DNS_CFG_DIRTY = false;
+let DNS_DEFAULT_FALLBACK = ["119.29.29.29", "223.5.5.5"];
+
+function splitDnsInput(raw) {
+  return String(raw || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function markDnsDirty() {
+  DNS_CFG_DIRTY = true;
+  const warn = document.getElementById("dns-dirty-warn");
+  if (warn) warn.style.display = "flex";
+}
+
+function renderDnsStatus(d) {
+  if (!d) return;
+  if (Array.isArray(d.default_fallback_upstreams) && d.default_fallback_upstreams.length) {
+    DNS_DEFAULT_FALLBACK = d.default_fallback_upstreams;
+  }
+  const sourceMap = {
+    user: { text: "手动配置", cls: "badge pri" },
+    system: { text: "系统 DNS", cls: "badge ok" },
+    fallback: { text: "默认兜底", cls: "badge warn" },
+  };
+  const srcMeta = sourceMap[d.source] || { text: d.source || "-", cls: "badge" };
+  const badge = document.getElementById("dns-source-badge");
+  if (badge) {
+    badge.textContent = srcMeta.text;
+    badge.className = srcMeta.cls;
+  }
+  const listenEl = document.getElementById("dns-listen-addr");
+  if (listenEl) listenEl.textContent = d.listen_addr || "-";
+  const activeEl = document.getElementById("dns-active-upstreams");
+  if (activeEl) {
+    activeEl.textContent =
+      Array.isArray(d.active_upstreams) && d.active_upstreams.length
+        ? d.active_upstreams.join(", ")
+        : "无可用上游";
+  }
+  const sysEl = document.getElementById("dns-system-upstreams");
+  if (sysEl) {
+    sysEl.textContent =
+      Array.isArray(d.system_upstreams) && d.system_upstreams.length
+        ? d.system_upstreams.join(", ")
+        : "无（已过滤或未配置）";
+  }
+  if (!DNS_CFG_DIRTY) {
+    const userInput = document.getElementById("dns-user-upstreams");
+    if (userInput) {
+      userInput.value = Array.isArray(d.user_upstreams) ? d.user_upstreams.join(", ") : "";
+    }
+    const fbInput = document.getElementById("dns-fallback-upstreams");
+    if (fbInput) {
+      if (Array.isArray(d.fallback_upstreams)) {
+        fbInput.value = d.fallback_upstreams.join(", ");
+      } else {
+        fbInput.value = DNS_DEFAULT_FALLBACK.join(", ");
+      }
+    }
+    const warn = document.getElementById("dns-dirty-warn");
+    if (warn) warn.style.display = "none";
+  }
+}
+
+async function loadDnsConfig() {
+  try {
+    const d = await api("/api/dns");
+    renderDnsStatus(d);
+  } catch (e) {
+    // Keep silent on initial transient polling failures
+  }
+}
+
+function resetDnsFallbackDefault() {
+  const fbInput = document.getElementById("dns-fallback-upstreams");
+  if (fbInput) {
+    fbInput.value = DNS_DEFAULT_FALLBACK.join(", ");
+  }
+  markDnsDirty();
+  toast("已填入默认兜底 DNS，点击「保存 DNS 配置」后生效");
+}
+
+async function saveDnsConfig() {
+  const btn = document.getElementById("btn-save-dns");
+  const userRaw = document.getElementById("dns-user-upstreams")?.value || "";
+  const fbRaw = document.getElementById("dns-fallback-upstreams")?.value || "";
+  const user_upstreams = splitDnsInput(userRaw);
+  const fallback_upstreams = splitDnsInput(fbRaw);
+  if (user_upstreams.length > 2) {
+    toast("手动上游 DNS 最多填写 2 个 IP", "err");
+    return;
+  }
+  if (fallback_upstreams.length > 2) {
+    toast("默认兜底 DNS 最多填写 2 个 IP", "err");
+    return;
+  }
+  const origText = btn ? btn.textContent : "";
+  try {
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "⏳ 校验中...";
+    }
+    const res = await api("/api/dns", {
+      method: "POST",
+      body: JSON.stringify({ user_upstreams, fallback_upstreams }),
+    });
+    DNS_CFG_DIRTY = false;
+    renderDnsStatus(res);
+    toast("DNS 校验通过，已保存并热生效");
+    refreshStatus();
+  } catch (e) {
+    toast(e.message, "err");
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = origText || "💾 保存 DNS 配置";
+    }
+  }
+}
+
 window.addEventListener("beforeunload", (e) => {
-  if (DOMAIN_GROUPS_DIRTY) {
+  if (DOMAIN_GROUPS_DIRTY || DNS_CFG_DIRTY) {
     e.preventDefault();
     e.returnValue = "";
   }
@@ -987,7 +1109,9 @@ bootPage(
     ) {
       renderDomainGroups(s);
     }
+    loadDnsConfig();
   },
   () => !DOMAIN_GROUPS_DIRTY,
 );
+loadDnsConfig();
 validateDomainDiagnosticInputs();

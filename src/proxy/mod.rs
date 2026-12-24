@@ -180,8 +180,11 @@ pub struct AppState {
     pub lan_if: String,
     pub dns_port: u16,
     pub dns_upstream: String,
-    pub dns_upstreams_cfg: Vec<String>,
-    pub dns_fallback_upstreams_cfg: Option<Vec<String>>,
+    pub dns_upstreams_cfg: RwLock<Vec<String>>,
+    pub dns_fallback_upstreams_cfg: RwLock<Option<Vec<String>>>,
+    pub dns_dynamic_cfg: Arc<RwLock<crate::routing::dns::DnsDynamicConfig>>,
+    pub dns_config_notify: Arc<tokio::sync::Notify>,
+    pub dns_loop_guard: RwLock<Option<Arc<crate::sys::DnsLoopGuard>>>,
     pub dns_runtime: Arc<RwLock<crate::routing::dns::DnsRuntimeInfo>>,
     pub tcp_port: u16,
     pub tcp_v6_port: Option<u16>,
@@ -279,11 +282,19 @@ impl AppState {
             lan_if,
             dns_port,
             dns_upstream: crate::sys::DEFAULT_DNS_UPSTREAM.to_string(),
-            dns_upstreams_cfg: Vec::new(),
-            dns_fallback_upstreams_cfg: None,
+            dns_upstreams_cfg: RwLock::new(Vec::new()),
+            dns_fallback_upstreams_cfg: RwLock::new(None),
+            dns_dynamic_cfg: Arc::new(RwLock::new(crate::routing::dns::DnsDynamicConfig {
+                user_upstreams: Vec::new(),
+                fallback_upstreams: crate::sys::default_dns_fallback_upstreams(),
+            })),
+            dns_config_notify: Arc::new(tokio::sync::Notify::new()),
+            dns_loop_guard: RwLock::new(None),
             dns_runtime: Arc::new(RwLock::new(crate::routing::dns::DnsRuntimeInfo {
+                listen_addr: String::new(),
                 upstreams: Vec::new(),
                 source: "system",
+                system_upstreams: Vec::new(),
             })),
             tcp_port,
             tcp_v6_port: None,
@@ -351,16 +362,25 @@ impl AppState {
         self
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn with_dns_config(
-        mut self,
+        self,
         dns_upstreams: Vec<String>,
         dns_fallback_upstreams: Option<Vec<String>>,
+        dns_dynamic_cfg: Arc<RwLock<crate::routing::dns::DnsDynamicConfig>>,
+        dns_config_notify: Arc<tokio::sync::Notify>,
+        dns_loop_guard: Arc<crate::sys::DnsLoopGuard>,
         dns_runtime: Arc<RwLock<crate::routing::dns::DnsRuntimeInfo>>,
     ) -> Self {
-        self.dns_upstreams_cfg = dns_upstreams;
-        self.dns_fallback_upstreams_cfg = dns_fallback_upstreams;
-        self.dns_runtime = dns_runtime;
-        self
+        *self.dns_upstreams_cfg.write().unwrap() = dns_upstreams;
+        *self.dns_fallback_upstreams_cfg.write().unwrap() = dns_fallback_upstreams;
+        *self.dns_loop_guard.write().unwrap() = Some(dns_loop_guard);
+        Self {
+            dns_dynamic_cfg,
+            dns_config_notify,
+            dns_runtime,
+            ..self
+        }
     }
 
     pub fn register_target_speedtest(
@@ -586,8 +606,8 @@ impl AppState {
                 speedtest_target: self.speedtest_target.read().unwrap().clone(),
                 ip_preference: *self.ip_preference.read().unwrap(),
                 mixed_enabled: self.mixed_enabled.load(Ordering::Relaxed),
-                dns_upstreams: self.dns_upstreams_cfg.clone(),
-                dns_fallback_upstreams: self.dns_fallback_upstreams_cfg.clone(),
+                dns_upstreams: self.dns_upstreams_cfg.read().unwrap().clone(),
+                dns_fallback_upstreams: self.dns_fallback_upstreams_cfg.read().unwrap().clone(),
             };
             if let Err(e) = save_state_atomic(path, &saved) {
                 eprintln!("[state] save {} failed: {}", path, e);

@@ -5,20 +5,71 @@
 <section id="tab-domain-groups" class="view active">
   <div class="card">
     <div class="card-head">
-      <div class="card-title">🔍 域名分流诊断 <span class="badge">仅支持域名</span></div>
-      <span class="muted" style="font-size:12px;">支持透明代理 TCP 全协议（HTTP/HTTPS 等）及手动代理 :2334（HTTP/SOCKS5）；暂不支持纯 IP</span>
+      <div class="card-title">🌐 DNS 上游与兜底配置 <span class="badge" id="dns-source-badge">读取中...</span></div>
+      <div class="dns-card-actions">
+        <button type="button" class="sec sm" onclick="resetDnsFallbackDefault()">恢复默认兜底</button>
+        <button type="button" id="btn-save-dns" class="pri sm" onclick="saveDnsConfig()">💾 保存 DNS 配置</button>
+      </div>
     </div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-      <input type="text" id="chk-domain" placeholder="输入纯域名，如 chatgpt.com 或 www.baidu.com" style="flex:1;min-width:220px;" oninput="validateDomainDiagnosticInputs()" onkeydown="if(event.key==='Enter' && !document.getElementById('btn-check-domain').disabled)checkDomain()">
-      <select id="chk-domain-mode" onchange="onDomainProbeModeChange()" style="width:auto;min-width:110px;" title="测速协议">
+    <div class="dns-stats-grid">
+      <div class="dns-stat-box is-active">
+        <span class="dns-stat-label">当前生效上游</span>
+        <span class="dns-stat-val" id="dns-active-upstreams">-</span>
+      </div>
+      <div class="dns-stat-box">
+        <span class="dns-stat-label">系统探测 DNS</span>
+        <span class="dns-stat-val" id="dns-system-upstreams">-</span>
+      </div>
+      <div class="dns-stat-box">
+        <span class="dns-stat-label">监听地址</span>
+        <span class="dns-stat-val" id="dns-listen-addr">-</span>
+      </div>
+    </div>
+    <div id="dns-dirty-warn" class="banner warn" style="display:none;margin-bottom:12px;">
+      <span>⚠️ 当前有未保存的 DNS 配置修改，点击「保存 DNS 配置」后立即生效。</span>
+      <button type="button" class="sm pri" onclick="saveDnsConfig()">立即保存</button>
+    </div>
+    <div class="dns-form-grid">
+      <div class="dns-field">
+        <label for="dns-user-upstreams">手动上游 DNS <span class="badge">可选</span></label>
+        <input type="text" id="dns-user-upstreams" placeholder="如 10.0.0.53, 10.0.0.54" oninput="markDnsDirty()">
+        <span class="dns-field-hint">留空则自动跟随系统 DNS；仅填 IPv4，最多 2 个，英文逗号分隔。</span>
+      </div>
+      <div class="dns-field">
+        <label for="dns-fallback-upstreams">默认兜底 DNS <span class="badge">Fallback</span></label>
+        <input type="text" id="dns-fallback-upstreams" placeholder="默认 119.29.29.29, 223.5.5.5" oninput="markDnsDirty()">
+        <span class="dns-field-hint">无手动及有效系统 DNS 时生效；仅填 IPv4，最多 2 个，留空禁用。</span>
+      </div>
+    </div>
+    <div class="dns-priority-bar">
+      <span>优先级：</span>
+      <span class="dns-prio-step">手动上游</span>
+      <span class="dns-prio-arrow">→</span>
+      <span class="dns-prio-step">系统 DNS</span>
+      <span class="dns-prio-arrow">→</span>
+      <span class="dns-prio-step">默认兜底</span>
+      <span class="dns-note">自动防回环过滤 · 1.5s 超时故障转移 · 异常冷却 · TCP 截断回退</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-head">
+      <div class="card-title">🔍 域名分流诊断 <span class="badge">仅支持域名</span></div>
+    </div>
+    <div class="diag-toolbar">
+      <input type="text" id="chk-domain" placeholder="输入纯域名，如 chatgpt.com 或 www.baidu.com" oninput="validateDomainDiagnosticInputs()" onkeydown="if(event.key==='Enter' && !document.getElementById('btn-check-domain').disabled)checkDomain()">
+      <select id="chk-domain-mode" onchange="onDomainProbeModeChange()" title="测速协议">
         <option value="https" selected>HTTPS</option>
         <option value="http">HTTP</option>
         <option value="ssh">SSH</option>
       </select>
-      <input type="number" id="chk-domain-port" value="443" min="1" max="65535" style="width:82px;" title="测速端口" oninput="validateDomainDiagnosticInputs()">
-      <button id="btn-check-domain" class="pri" onclick="checkDomain()" disabled>诊断</button>
-      <button id="btn-speedtest-domain" class="sec" onclick="openDomainSpeedtestPicker()" disabled>⚡ 节点测速</button>
+      <input type="number" id="chk-domain-port" value="443" min="1" max="65535" title="测速端口" oninput="validateDomainDiagnosticInputs()">
+      <div class="diag-toolbar-btns">
+        <button id="btn-check-domain" class="pri" onclick="checkDomain()" disabled>诊断</button>
+        <button id="btn-speedtest-domain" class="sec" onclick="openDomainSpeedtestPicker()" disabled>⚡ 节点测速</button>
+      </div>
     </div>
+    <div class="diag-subhint">支持透明代理 TCP 全协议（HTTP/HTTPS 等）及手动代理 :2334（HTTP/SOCKS5）；暂不支持纯 IP。</div>
     <div id="chk-domain-validation" class="muted" style="margin-top:6px;font-size:12px;color:var(--err-text,#dc2626);display:none;"></div>
     <div id="chk-result" style="margin-top:10px;display:none;" class="banner info"></div>
     <div id="chk-domain-speedtest" style="margin-top:10px;display:none;"></div>

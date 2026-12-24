@@ -24,16 +24,26 @@ const RESOLV_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 /// Shared runtime snapshot of the currently active DNS upstreams for status/topology APIs.
 #[derive(Debug, Clone)]
 pub struct DnsRuntimeInfo {
+    pub listen_addr: String,
     pub upstreams: Vec<String>,
     pub source: &'static str,
+    pub system_upstreams: Vec<String>,
 }
 
 impl DnsRuntimeInfo {
     pub fn from_resolved(resolved: &ResolvedDnsUpstreams) -> Self {
         Self {
+            listen_addr: String::new(),
             upstreams: resolved.upstreams.iter().map(ToString::to_string).collect(),
             source: resolved.source.as_str(),
+            system_upstreams: Vec::new(),
         }
+    }
+
+    pub fn with_context(mut self, listen_addr: String, system_upstreams: Vec<SocketAddr>) -> Self {
+        self.listen_addr = listen_addr;
+        self.system_upstreams = system_upstreams.iter().map(ToString::to_string).collect();
+        self
     }
 
     pub fn display_string(&self) -> String {
@@ -43,6 +53,13 @@ impl DnsRuntimeInfo {
             self.upstreams.join(", ")
         }
     }
+}
+
+/// Live-updatable DNS upstream configuration shared between the DNS server and Web API.
+#[derive(Debug, Clone)]
+pub struct DnsDynamicConfig {
+    pub user_upstreams: Vec<SocketAddr>,
+    pub fallback_upstreams: Vec<SocketAddr>,
 }
 
 #[derive(Default)]
@@ -302,6 +319,39 @@ async fn forward_dns_query_with_health(
     None
 }
 
+/// Probe whether `target` responds as a valid DNS server within `timeout`.
+/// Accepts any RFC 1035 response header with matching ID and QR=1 so intranet DNS servers
+/// also pass even if they do not have external internet access.
+pub async fn probe_dns_upstream(target: SocketAddr, timeout: Duration) -> Result<(), String> {
+    let sock = crate::sys::bind_udp_marked("0.0.0.0:0".parse().unwrap())
+        .await
+        .map_err(|e| format!("创建探测 socket 失败: {e}"))?;
+    let tx_id: [u8; 2] = [0x4b, 0x59];
+    // Minimal A IN query for "example.com"
+    let query: [u8; 29] = [
+        tx_id[0], tx_id[1], 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 7, b'e',
+        b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0, 0x00, 0x01, 0x00, 0x01,
+    ];
+    sock.send_to(&query, target)
+        .await
+        .map_err(|e| format!("发送探测请求失败: {e}"))?;
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut buf = [0u8; 512];
+    loop {
+        match tokio::time::timeout_at(deadline, sock.recv_from(&mut buf)).await {
+            Ok(Ok((n, from))) if from == target => {
+                if n >= 12 && buf[0..2] == tx_id && (buf[2] & 0x80) != 0 {
+                    return Ok(());
+                }
+                return Err("返回内容不是有效的 DNS 响应".to_string());
+            }
+            Ok(Ok(_)) => continue,
+            Ok(Err(e)) => return Err(format!("接收响应失败: {e}")),
+            Err(_) => return Err("探测超时（无响应）".to_string()),
+        }
+    }
+}
+
 #[cfg(test)]
 async fn forward_dns_query(
     req: &[u8],
@@ -313,11 +363,40 @@ async fn forward_dns_query(
 
 pub struct DnsServerConfig {
     pub initial: ResolvedDnsUpstreams,
-    pub user_upstreams: Vec<SocketAddr>,
-    pub fallback_upstreams: Vec<SocketAddr>,
+    pub dynamic_config: Arc<RwLock<DnsDynamicConfig>>,
+    pub config_notify: Arc<tokio::sync::Notify>,
     pub loop_guard: Arc<DnsLoopGuard>,
-    pub refresh_system_dns: bool,
     pub runtime_info: Arc<RwLock<DnsRuntimeInfo>>,
+}
+
+fn refresh_dns_upstreams(
+    cfg: &DnsServerConfig,
+    listen_addr: SocketAddr,
+    current_resolved: &mut ResolvedDnsUpstreams,
+    current_upstreams: &mut Arc<[SocketAddr]>,
+) {
+    let dyn_cfg = cfg.dynamic_config.read().unwrap().clone();
+    let system_candidates = read_system_dns_upstreams(&cfg.loop_guard);
+    let next = resolve_dns_upstreams(
+        &dyn_cfg.user_upstreams,
+        &system_candidates,
+        &dyn_cfg.fallback_upstreams,
+        &cfg.loop_guard,
+    );
+    let changed = next != *current_resolved;
+    if let Ok(mut info) = cfg.runtime_info.write() {
+        *info = DnsRuntimeInfo::from_resolved(&next)
+            .with_context(listen_addr.to_string(), system_candidates);
+    }
+    if changed {
+        eprintln!(
+            "[dns] upstreams updated (source: {}, upstreams: {:?})",
+            next.source.as_str(),
+            next.upstreams
+        );
+        *current_upstreams = Arc::from(next.upstreams.as_slice());
+        *current_resolved = next;
+    }
 }
 
 pub async fn run_dns_server(
@@ -330,25 +409,31 @@ pub async fn run_dns_server(
     let listen_addr = sock.local_addr()?;
     let sock = Arc::new(sock);
     let health = Arc::new(UpstreamHealth::default());
-    let mut current_resolved = cfg.initial;
+    let mut current_resolved = cfg.initial.clone();
     let mut current_upstreams: Arc<[SocketAddr]> = Arc::from(current_resolved.upstreams.as_slice());
     eprintln!(
-        "[dns] listening on {} (source: {}, upstreams: {:?}, auto_refresh: {})",
+        "[dns] listening on {} (source: {}, upstreams: {:?})",
         listen_addr,
         current_resolved.source.as_str(),
-        current_upstreams,
-        cfg.refresh_system_dns
+        current_upstreams
     );
 
     let mut last_resolv_refresh = Instant::now();
     let mut buf = [0u8; DNS_PACKET_BUF_SIZE];
     loop {
-        let (n, peer) = match sock.recv_from(&mut buf).await {
-            Ok(v) => v,
-            Err(e) => {
-                eprintln!("[dns] recv_from error: {}", e);
-                tokio::time::sleep(Duration::from_millis(50)).await;
+        let (n, peer) = tokio::select! {
+            _ = cfg.config_notify.notified() => {
+                refresh_dns_upstreams(&cfg, listen_addr, &mut current_resolved, &mut current_upstreams);
+                last_resolv_refresh = Instant::now();
                 continue;
+            }
+            res = sock.recv_from(&mut buf) => match res {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("[dns] recv_from error: {}", e);
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    continue;
+                }
             }
         };
         if !local_host_mode && !is_lan_ipv4(peer.ip()) {
@@ -379,28 +464,15 @@ pub async fn run_dns_server(
             }
         }
 
-        // DIRECT: refresh system DNS periodically when not overridden by user config
-        if cfg.refresh_system_dns && last_resolv_refresh.elapsed() >= RESOLV_REFRESH_INTERVAL {
-            last_resolv_refresh = Instant::now();
-            let system_candidates = read_system_dns_upstreams(&cfg.loop_guard);
-            let next = resolve_dns_upstreams(
-                &cfg.user_upstreams,
-                &system_candidates,
-                &cfg.fallback_upstreams,
-                &cfg.loop_guard,
+        // DIRECT: refresh system DNS periodically so DHCP changes are picked up automatically
+        if last_resolv_refresh.elapsed() >= RESOLV_REFRESH_INTERVAL {
+            refresh_dns_upstreams(
+                &cfg,
+                listen_addr,
+                &mut current_resolved,
+                &mut current_upstreams,
             );
-            if next != current_resolved {
-                eprintln!(
-                    "[dns] upstreams updated (source: {}, upstreams: {:?})",
-                    next.source.as_str(),
-                    next.upstreams
-                );
-                if let Ok(mut info) = cfg.runtime_info.write() {
-                    *info = DnsRuntimeInfo::from_resolved(&next);
-                }
-                current_upstreams = Arc::from(next.upstreams.as_slice());
-                current_resolved = next;
-            }
+            last_resolv_refresh = Instant::now();
         }
         let target_upstreams = Arc::clone(&current_upstreams);
         let req = req_slice.to_vec();
@@ -482,10 +554,12 @@ mod tests {
         let cfg = DnsServerConfig {
             runtime_info: Arc::new(RwLock::new(DnsRuntimeInfo::from_resolved(&initial))),
             initial,
-            user_upstreams: vec![],
-            fallback_upstreams: vec![],
+            dynamic_config: Arc::new(RwLock::new(DnsDynamicConfig {
+                user_upstreams: vec![],
+                fallback_upstreams: vec![],
+            })),
+            config_notify: Arc::new(tokio::sync::Notify::new()),
             loop_guard: Arc::new(DnsLoopGuard::new(dns_addr, HashSet::new())),
-            refresh_system_dns: false,
         };
         let srv = tokio::spawn(async move {
             let _ = run_dns_server(sock, cfg, pool, rules, false).await;
@@ -566,10 +640,12 @@ mod tests {
         let cfg = DnsServerConfig {
             runtime_info: Arc::new(RwLock::new(DnsRuntimeInfo::from_resolved(&initial))),
             initial,
-            user_upstreams: vec![],
-            fallback_upstreams: vec![],
+            dynamic_config: Arc::new(RwLock::new(DnsDynamicConfig {
+                user_upstreams: vec![],
+                fallback_upstreams: vec![],
+            })),
+            config_notify: Arc::new(tokio::sync::Notify::new()),
             loop_guard: Arc::new(DnsLoopGuard::new(dns_addr, HashSet::new())),
-            refresh_system_dns: false,
         };
         let srv = tokio::spawn(async move {
             let _ = run_dns_server(sock, cfg, pool, rules, false).await;
@@ -733,5 +809,30 @@ mod tests {
         assert_eq!(&resp[0..2], &[0x55, 0x66]);
 
         srv.abort();
+    }
+
+    #[tokio::test]
+    async fn test_probe_dns_upstream_ok_and_timeout() {
+        let ok_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let ok_addr = ok_sock.local_addr().unwrap();
+        let ok_task = tokio::spawn(async move {
+            let mut buf = [0u8; 512];
+            if let Ok((n, from)) = ok_sock.recv_from(&mut buf).await {
+                let mut resp = buf[..n].to_vec();
+                resp[2] |= 0x80; // QR=1
+                let _ = ok_sock.send_to(&resp, from).await;
+            }
+        });
+        assert!(probe_dns_upstream(ok_addr, Duration::from_secs(1))
+            .await
+            .is_ok());
+
+        let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let silent_addr = silent.local_addr().unwrap();
+        assert!(probe_dns_upstream(silent_addr, Duration::from_millis(80))
+            .await
+            .is_err());
+
+        ok_task.abort();
     }
 }
