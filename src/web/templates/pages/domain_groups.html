@@ -55,6 +55,28 @@
         <span class="dns-prio-step">默认兜底</span>
         <span class="dns-note">自动防回环过滤 · 1.5s 超时故障转移 · 异常冷却 · TCP 截断回退</span>
       </div>
+      <div class="dns-rules-grid" aria-label="DNS 生效规则说明">
+        <div class="dns-rule-box">
+          <div class="dns-rule-head">
+            <span class="dns-rule-title">透明代理（TPROXY）</span>
+            <span class="dns-rule-tag is-intercept">接管 UDP/53</span>
+          </div>
+          <ul class="dns-rule-list">
+            <li>代理域名返回 <code>Fake-IP</code>，直连域名统一走上方生效的上游 DNS；设备自定义 DNS 不生效（DoH/DoT 不受影响）。</li>
+          </ul>
+        </div>
+        <div class="dns-rule-box">
+          <div class="dns-rule-head">
+            <span class="dns-rule-title">仅混合代理（:2334）</span>
+            <span class="dns-rule-tag">不劫持 UDP/53</span>
+          </div>
+          <ul class="dns-rule-list">
+            <li>未走 <code>:2334</code> 的流量仍使用设备自身 DNS 或 DHCP 下发的 DNS。</li>
+            <li><strong>远程解析</strong>（如手机 Wi-Fi 设 HTTP 代理、终端 <code>http://</code> / <code>socks5h://</code>）：代理域名交由远端节点解析，直连域名用本机/路由器系统 DNS。</li>
+            <li><strong>本地解析</strong>（如软件填普通 <code>socks5://</code>）：先由设备自身 DNS 解析为 IP，再发往 <code>:2334</code>。</li>
+          </ul>
+        </div>
+      </div>
     </div>
   </div>
 
