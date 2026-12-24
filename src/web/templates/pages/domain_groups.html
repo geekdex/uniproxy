@@ -3,52 +3,58 @@
 
 {% block content %}
 <section id="tab-domain-groups" class="view active">
-  <div class="card">
-    <div class="card-head">
-      <div class="card-title">🌐 DNS 上游与兜底配置 <span class="badge" id="dns-source-badge">读取中...</span></div>
+  <div class="card dns-config-card is-collapsed" id="dns-config-card">
+    <div class="card-head dns-card-head">
+      <div class="dns-head-left">
+        <div class="card-title">🌐 DNS 上游与兜底配置 <span class="badge" id="dns-source-badge">读取中...</span></div>
+        <span class="dns-head-summary" id="dns-head-summary" title="当前生效 DNS 上游">-</span>
+      </div>
       <div class="dns-card-actions">
-        <button type="button" class="sec sm" onclick="resetDnsFallbackDefault()">恢复默认兜底</button>
-        <button type="button" id="btn-save-dns" class="pri sm" onclick="saveDnsConfig()">💾 保存 DNS 配置</button>
+        <button type="button" class="sec sm dns-edit-action" id="btn-reset-dns" onclick="resetDnsFallbackDefault()">恢复默认兜底</button>
+        <button type="button" id="btn-save-dns" class="pri sm dns-edit-action" onclick="saveDnsConfig()">💾 保存 DNS 配置</button>
+        <button type="button" class="sm sec" id="dns-collapse-btn" aria-expanded="false" onclick="toggleDnsCollapse()" title="收起或展开 DNS 配置">展开 ▾</button>
       </div>
     </div>
-    <div class="dns-stats-grid">
-      <div class="dns-stat-box is-active">
-        <span class="dns-stat-label">当前生效上游</span>
-        <span class="dns-stat-val" id="dns-active-upstreams">-</span>
+    <div class="dns-card-body is-hidden" id="dns-card-body">
+      <div class="dns-stats-grid">
+        <div class="dns-stat-box is-active">
+          <span class="dns-stat-label">当前生效上游</span>
+          <span class="dns-stat-val" id="dns-active-upstreams">-</span>
+        </div>
+        <div class="dns-stat-box">
+          <span class="dns-stat-label">系统探测 DNS</span>
+          <span class="dns-stat-val" id="dns-system-upstreams">-</span>
+        </div>
+        <div class="dns-stat-box">
+          <span class="dns-stat-label">监听地址</span>
+          <span class="dns-stat-val" id="dns-listen-addr">-</span>
+        </div>
       </div>
-      <div class="dns-stat-box">
-        <span class="dns-stat-label">系统探测 DNS</span>
-        <span class="dns-stat-val" id="dns-system-upstreams">-</span>
+      <div id="dns-dirty-warn" class="banner warn" style="display:none;margin-bottom:12px;">
+        <span>⚠️ 当前有未保存的 DNS 配置修改，点击「保存 DNS 配置」后立即生效。</span>
+        <button type="button" class="sm pri" onclick="saveDnsConfig()">立即保存</button>
       </div>
-      <div class="dns-stat-box">
-        <span class="dns-stat-label">监听地址</span>
-        <span class="dns-stat-val" id="dns-listen-addr">-</span>
+      <div class="dns-form-grid">
+        <div class="dns-field">
+          <label for="dns-user-upstreams">手动上游 DNS <span class="badge">可选</span></label>
+          <input type="text" id="dns-user-upstreams" placeholder="如 10.0.0.53, 10.0.0.54" oninput="markDnsDirty()">
+          <span class="dns-field-hint">留空则自动跟随系统 DNS；仅填 IPv4，最多 2 个，英文逗号分隔。</span>
+        </div>
+        <div class="dns-field">
+          <label for="dns-fallback-upstreams">默认兜底 DNS <span class="badge">Fallback</span></label>
+          <input type="text" id="dns-fallback-upstreams" placeholder="默认 119.29.29.29, 223.5.5.5" oninput="markDnsDirty()">
+          <span class="dns-field-hint">无手动及有效系统 DNS 时生效；仅填 IPv4，最多 2 个，留空禁用。</span>
+        </div>
       </div>
-    </div>
-    <div id="dns-dirty-warn" class="banner warn" style="display:none;margin-bottom:12px;">
-      <span>⚠️ 当前有未保存的 DNS 配置修改，点击「保存 DNS 配置」后立即生效。</span>
-      <button type="button" class="sm pri" onclick="saveDnsConfig()">立即保存</button>
-    </div>
-    <div class="dns-form-grid">
-      <div class="dns-field">
-        <label for="dns-user-upstreams">手动上游 DNS <span class="badge">可选</span></label>
-        <input type="text" id="dns-user-upstreams" placeholder="如 10.0.0.53, 10.0.0.54" oninput="markDnsDirty()">
-        <span class="dns-field-hint">留空则自动跟随系统 DNS；仅填 IPv4，最多 2 个，英文逗号分隔。</span>
+      <div class="dns-priority-bar">
+        <span>优先级：</span>
+        <span class="dns-prio-step">手动上游</span>
+        <span class="dns-prio-arrow">→</span>
+        <span class="dns-prio-step">系统 DNS</span>
+        <span class="dns-prio-arrow">→</span>
+        <span class="dns-prio-step">默认兜底</span>
+        <span class="dns-note">自动防回环过滤 · 1.5s 超时故障转移 · 异常冷却 · TCP 截断回退</span>
       </div>
-      <div class="dns-field">
-        <label for="dns-fallback-upstreams">默认兜底 DNS <span class="badge">Fallback</span></label>
-        <input type="text" id="dns-fallback-upstreams" placeholder="默认 119.29.29.29, 223.5.5.5" oninput="markDnsDirty()">
-        <span class="dns-field-hint">无手动及有效系统 DNS 时生效；仅填 IPv4，最多 2 个，留空禁用。</span>
-      </div>
-    </div>
-    <div class="dns-priority-bar">
-      <span>优先级：</span>
-      <span class="dns-prio-step">手动上游</span>
-      <span class="dns-prio-arrow">→</span>
-      <span class="dns-prio-step">系统 DNS</span>
-      <span class="dns-prio-arrow">→</span>
-      <span class="dns-prio-step">默认兜底</span>
-      <span class="dns-note">自动防回环过滤 · 1.5s 超时故障转移 · 异常冷却 · TCP 截断回退</span>
     </div>
   </div>
 

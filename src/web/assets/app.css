@@ -176,6 +176,14 @@ tbody tr:hover .copy-mini-btn,.copy-mini-btn:focus-visible{opacity:1;}
 @media(max-width:760px){.charts-grid{grid-template-columns:1fr;}}
 
 /* Domain groups: DNS config & diagnostic cards (desktop + mobile) */
+.dns-config-card{overflow:hidden;}
+.dns-config-card.is-collapsed .dns-card-head{margin-bottom:0;}
+.dns-card-head{gap:10px;align-items:center;}
+.dns-head-left{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0;}
+.dns-head-summary{display:none;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;color:var(--muted);padding:2px 8px;border-radius:6px;background:var(--card2);border:1px solid var(--border);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.dns-config-card.is-collapsed .dns-head-summary{display:inline-block;}
+.dns-config-card.is-collapsed .dns-edit-action{display:none;}
+.dns-card-body.is-hidden{display:none;}
 .dns-card-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
 .dns-stats-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-bottom:14px;}
 .dns-stat-box{background:var(--card2);border:1px solid var(--border);border-radius:10px;padding:10px 12px;min-width:0;display:flex;flex-direction:column;gap:4px;}
@@ -208,8 +216,8 @@ tbody tr:hover .copy-mini-btn,.copy-mini-btn:focus-visible{opacity:1;}
 @media(max-width:640px){
   .dns-stats-grid{grid-template-columns:1fr;}
   .dns-form-grid{grid-template-columns:1fr;}
-  .dns-card-actions{width:100%;}
-  .dns-card-actions button{flex:1;}
+  .dns-config-card:not(.is-collapsed) .dns-card-actions{width:100%;}
+  .dns-config-card:not(.is-collapsed) .dns-card-actions button{flex:1;}
 }
 .chart-panel{background:var(--card2);border:1px solid var(--border);border-radius:10px;padding:10px 12px 8px;display:flex;flex-direction:column;gap:6px;min-width:0;}
 .chart-panel-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px;}

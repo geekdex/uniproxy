@@ -969,8 +969,40 @@ async function saveDomainGroups() {
   }
 }
 
+const DNS_COLLAPSED_STORAGE_KEY = "uniproxy_dns_collapsed";
+
+function loadDnsCollapsedPref() {
+  try {
+    const v = localStorage.getItem(DNS_COLLAPSED_STORAGE_KEY);
+    if (v === "0") return false;
+    if (v === "1") return true;
+  } catch {}
+  return true;
+}
+
+let DNS_COLLAPSED = loadDnsCollapsedPref();
 let DNS_CFG_DIRTY = false;
 let DNS_DEFAULT_FALLBACK = ["119.29.29.29", "223.5.5.5"];
+
+function syncDnsCollapseUi() {
+  const card = document.getElementById("dns-config-card");
+  const body = document.getElementById("dns-card-body");
+  const btn = document.getElementById("dns-collapse-btn");
+  if (card) card.classList.toggle("is-collapsed", DNS_COLLAPSED);
+  if (body) body.classList.toggle("is-hidden", DNS_COLLAPSED);
+  if (btn) {
+    btn.textContent = DNS_COLLAPSED ? "展开 ▾" : "收起 ▴";
+    btn.setAttribute("aria-expanded", DNS_COLLAPSED ? "false" : "true");
+  }
+}
+
+function toggleDnsCollapse() {
+  DNS_COLLAPSED = !DNS_COLLAPSED;
+  try {
+    localStorage.setItem(DNS_COLLAPSED_STORAGE_KEY, DNS_COLLAPSED ? "1" : "0");
+  } catch {}
+  syncDnsCollapseUi();
+}
 
 function splitDnsInput(raw) {
   return String(raw || "")
@@ -1003,12 +1035,16 @@ function renderDnsStatus(d) {
   }
   const listenEl = document.getElementById("dns-listen-addr");
   if (listenEl) listenEl.textContent = d.listen_addr || "-";
+  const activeText =
+    Array.isArray(d.active_upstreams) && d.active_upstreams.length
+      ? d.active_upstreams.join(", ")
+      : "无可用上游";
   const activeEl = document.getElementById("dns-active-upstreams");
-  if (activeEl) {
-    activeEl.textContent =
-      Array.isArray(d.active_upstreams) && d.active_upstreams.length
-        ? d.active_upstreams.join(", ")
-        : "无可用上游";
+  if (activeEl) activeEl.textContent = activeText;
+  const summaryEl = document.getElementById("dns-head-summary");
+  if (summaryEl) {
+    summaryEl.textContent = activeText;
+    summaryEl.title = `当前生效上游（${srcMeta.text}）：${activeText}`;
   }
   const sysEl = document.getElementById("dns-system-upstreams");
   if (sysEl) {
@@ -1113,5 +1149,6 @@ bootPage(
   },
   () => !DOMAIN_GROUPS_DIRTY,
 );
+syncDnsCollapseUi();
 loadDnsConfig();
 validateDomainDiagnosticInputs();
