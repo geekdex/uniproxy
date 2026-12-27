@@ -761,6 +761,10 @@ function renderDomainGroups(s) {
               const enabled = g.enabled !== false;
               const ob = describeOutbound(g.outbound, g.fallback);
               const tunnelBadge = renderTunnelActiveBadge(enabled, g.outbound);
+              const rdnsBadge =
+                g.outbound === "__direct__" && g.remote_dns
+                  ? `<span class="badge pri" title="直连域名经代理远程解析真实 IP">${esc(formatRemoteDnsSummary(g))}</span>`
+                  : "";
               const preview =
                 doms.slice(0, 3).join(", ") +
                 (doms.length > 3 ? ` 等 ${doms.length} 个` : "");
@@ -773,6 +777,7 @@ function renderDomainGroups(s) {
                 <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
                   <span class="badge ${ob.cls}">${esc(ob.label)}</span>
                   ${tunnelBadge}
+                  ${rdnsBadge}
                   <span class="badge">${g.fallback === "direct" ? "回退:直连" : "回退:默认"}</span>
                 </div>
               </td>
@@ -836,6 +841,14 @@ function renderDomainGroups(s) {
           <span class="node-key">回退</span>
           <span class="badge">${g.fallback === "direct" ? "直连" : "默认节点"}</span>
         </div>
+        ${
+          g.outbound === "__direct__" && g.remote_dns
+            ? `<div class="node-line">
+          <span class="node-key">远程DNS</span>
+          <span class="badge pri" style="max-width:100%;overflow:hidden;text-overflow:ellipsis;">${esc(formatRemoteDnsSummary(g))}</span>
+        </div>`
+            : ""
+        }
         <div class="dg-chips">
           ${doms.length ? chips + moreChip : '<span class="muted" style="font-size:12px;">暂无域名，点击「编辑」添加</span>'}
         </div>
@@ -860,15 +873,49 @@ function updateDgEditCount() {
     .filter(Boolean);
   document.getElementById("dg-edit-cnt").textContent = `${lines.length} 个域名`;
 }
+function buildProxyOnlyOutboundOptions(selectedVal) {
+  const sel = selectedVal && selectedVal !== "__direct__" ? selectedVal : "__default__";
+  let html = `<option value="__default__" ${sel === "__default__" ? "selected" : ""}>跟随默认节点</option>`;
+  for (const g of STATE.outbound_groups || []) {
+    const v = "group:" + g.name;
+    html += `<option value="${esc(v)}" ${sel === v ? "selected" : ""}>组合: ${esc(g.name)}</option>`;
+  }
+  for (const n of (STATE.nodes || []).filter((x) => x.supported)) {
+    html += `<option value="${esc(n.tag)}" ${sel === n.tag ? "selected" : ""}>节点: ${esc(n.tag)}</option>`;
+  }
+  return html;
+}
+function formatRemoteDnsSummary(g) {
+  const srv = (g.remote_dns_server || "").trim() || "1.1.1.1:53";
+  const obVal = (g.remote_dns_outbound || "").trim() || "__default__";
+  const obLabel =
+    obVal === "__default__"
+      ? "默认节点"
+      : obVal.startsWith("group:")
+        ? obVal.slice(6)
+        : obVal;
+  return `${srv} · 经 ${obLabel}`;
+}
 function syncDgRemoteDnsVisibility() {
   const ob = document.getElementById("dg-edit-outbound")?.value || "";
   const wrap = document.getElementById("dg-edit-remote-dns-wrap");
+  const checked = !!document.getElementById("dg-edit-remote-dns")?.checked;
+  const opts = document.getElementById("dg-edit-remote-dns-opts");
   if (wrap) wrap.style.display = ob === "__direct__" ? "block" : "none";
+  if (opts) opts.style.display = ob === "__direct__" && checked ? "grid" : "none";
 }
 function openDgModal(idx) {
   const isNew = idx == null || idx < 0;
   const g = isNew
-    ? { name: "", outbound: "__default__", domains: [], fallback: "default", remote_dns: false }
+    ? {
+        name: "",
+        outbound: "__default__",
+        domains: [],
+        fallback: "default",
+        remote_dns: false,
+        remote_dns_server: "",
+        remote_dns_outbound: "__default__",
+      }
     : STATE.groups[idx];
   document.getElementById("modal-dg-title").textContent = isNew
     ? "新建域名分组"
@@ -881,6 +928,14 @@ function openDgModal(idx) {
   sel.onchange = syncDgRemoteDnsVisibility;
   const rdns = document.getElementById("dg-edit-remote-dns");
   if (rdns) rdns.checked = !!g.remote_dns;
+  const rdnsSrv = document.getElementById("dg-edit-remote-dns-server");
+  if (rdnsSrv) rdnsSrv.value = (g.remote_dns_server || "").trim();
+  const rdnsOb = document.getElementById("dg-edit-remote-dns-outbound");
+  if (rdnsOb) {
+    const obVal = (g.remote_dns_outbound || "").trim() || "__default__";
+    rdnsOb.innerHTML = buildProxyOnlyOutboundOptions(obVal);
+    rdnsOb.value = obVal;
+  }
   syncDgRemoteDnsVisibility();
   document.getElementById("dg-edit-fallback").value =
     g.fallback === "direct" ? "direct" : "default";
@@ -898,6 +953,19 @@ function saveDgModal() {
   const remote_dns =
     outbound === "__direct__" &&
     !!document.getElementById("dg-edit-remote-dns")?.checked;
+  const remote_dns_server = remote_dns
+    ? (document.getElementById("dg-edit-remote-dns-server")?.value || "").trim()
+    : "";
+  if (
+    remote_dns &&
+    remote_dns_server &&
+    !/^(\d{1,3}\.){3}\d{1,3}(:\d{1,5})?$/.test(remote_dns_server)
+  ) {
+    return toast("远程 DNS 格式无效，请填写 IP 或 IP:端口（如 1.1.1.1:53）", "err");
+  }
+  const remote_dns_outbound = remote_dns
+    ? (document.getElementById("dg-edit-remote-dns-outbound")?.value || "__default__").trim()
+    : "";
   const fallback =
     document.getElementById("dg-edit-fallback").value === "direct"
       ? "direct"
@@ -908,12 +976,21 @@ function saveDgModal() {
     .map((s) => s.trim())
     .filter(Boolean);
   STATE.groups = STATE.groups || [];
+  const next = {
+    name,
+    outbound,
+    domains,
+    fallback,
+    enabled: idx < 0 || idx >= STATE.groups.length ? true : STATE.groups[idx]?.enabled !== false,
+    remote_dns,
+    remote_dns_server,
+    remote_dns_outbound,
+  };
   if (idx < 0 || idx >= STATE.groups.length) {
-    STATE.groups.unshift({ name, outbound, domains, fallback, enabled: true, remote_dns });
+    STATE.groups.unshift(next);
     DG_PAGE = 1;
   } else {
-    const enabled = STATE.groups[idx]?.enabled !== false;
-    STATE.groups[idx] = { name, outbound, domains, fallback, enabled, remote_dns };
+    STATE.groups[idx] = next;
   }
   DOMAIN_GROUPS_DIRTY = true;
   closeModal("modal-dg");

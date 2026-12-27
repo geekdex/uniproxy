@@ -151,6 +151,8 @@ fn normalize_group(mut g: DomainGroup) -> DomainGroup {
     } else {
         "default".to_string()
     };
+    g.remote_dns_server = g.remote_dns_server.trim().to_string();
+    g.remote_dns_outbound = g.remote_dns_outbound.trim().to_string();
     let mut d: Vec<String> = g
         .domains
         .into_iter()
@@ -211,17 +213,20 @@ impl DomainRules {
         }
     }
 
-    /// Used by DNS server: true only if the first matching enabled group is
-    /// direct (`__direct__`) and has explicit `remote_dns` opt-in enabled.
-    pub fn is_remote_dns_direct(&self, domain: &str) -> bool {
+    /// Used by DNS server: return explicit `(remote_dns_server, remote_dns_outbound)`
+    /// if the first matching enabled group is direct (`__direct__`) and has `remote_dns` enabled.
+    pub fn match_remote_dns_direct(&self, domain: &str) -> Option<(String, String)> {
         let d = domain.trim_end_matches('.').to_ascii_lowercase();
         let guard = self.groups.read().unwrap();
         for g in guard.iter() {
             if g.enabled && matches_any(&d, &g.domains) {
-                return g.outbound == "__direct__" && g.remote_dns;
+                if g.outbound == "__direct__" && g.remote_dns {
+                    return Some((g.remote_dns_server.clone(), g.remote_dns_outbound.clone()));
+                }
+                return None;
             }
         }
-        false
+        None
     }
 
     pub fn get_groups(&self) -> Vec<DomainGroup> {
@@ -267,6 +272,8 @@ mod tests {
                 fallback: "direct".into(),
                 enabled: true,
                 remote_dns: false,
+                remote_dns_server: String::new(),
+                remote_dns_outbound: String::new(),
             },
             DomainGroup {
                 name: "AI".into(),
@@ -275,6 +282,8 @@ mod tests {
                 fallback: "direct".into(),
                 enabled: true,
                 remote_dns: false,
+                remote_dns_server: String::new(),
+                remote_dns_outbound: String::new(),
             },
             DomainGroup {
                 name: "Google".into(),
@@ -283,6 +292,8 @@ mod tests {
                 fallback: "direct".into(),
                 enabled: true,
                 remote_dns: false,
+                remote_dns_server: String::new(),
+                remote_dns_outbound: String::new(),
             },
         ]);
         assert_eq!(
@@ -329,6 +340,8 @@ mod tests {
                 fallback: "direct".into(),
                 enabled: true,
                 remote_dns: false,
+                remote_dns_server: String::new(),
+                remote_dns_outbound: String::new(),
             },
             DomainGroup {
                 name: "G2".into(),
@@ -337,6 +350,8 @@ mod tests {
                 fallback: "direct".into(),
                 enabled: true,
                 remote_dns: false,
+                remote_dns_server: String::new(),
+                remote_dns_outbound: String::new(),
             },
         ];
         let dups = find_duplicate_domains(&groups);
@@ -355,6 +370,8 @@ mod tests {
                 fallback: "direct".into(),
                 enabled: false,
                 remote_dns: false,
+                remote_dns_server: String::new(),
+                remote_dns_outbound: String::new(),
             },
             DomainGroup {
                 name: "Proxy".into(),
@@ -363,6 +380,8 @@ mod tests {
                 fallback: "direct".into(),
                 enabled: true,
                 remote_dns: false,
+                remote_dns_server: String::new(),
+                remote_dns_outbound: String::new(),
             },
         ]);
         assert_eq!(rules.get_groups().len(), 2);
@@ -380,6 +399,8 @@ mod tests {
             fallback: "direct".into(),
             enabled: false,
             remote_dns: false,
+            remote_dns_server: String::new(),
+            remote_dns_outbound: String::new(),
         }]);
         assert_eq!(rules.match_group("git.corp.example.com"), None);
         assert!(!rules.is_proxy("git.corp.example.com"));
@@ -395,6 +416,8 @@ mod tests {
                 fallback: "".into(),
                 enabled: true,
                 remote_dns: false,
+                remote_dns_server: String::new(),
+                remote_dns_outbound: String::new(),
             },
             DomainGroup {
                 name: "ExplicitDirect".into(),
@@ -403,6 +426,8 @@ mod tests {
                 fallback: "direct".into(),
                 enabled: true,
                 remote_dns: false,
+                remote_dns_server: String::new(),
+                remote_dns_outbound: String::new(),
             },
         ]);
         let groups = rules.get_groups();
@@ -420,6 +445,8 @@ mod tests {
                 fallback: "direct".into(),
                 enabled: true,
                 remote_dns: true,
+                remote_dns_server: " 198.51.100.53:53 ".into(),
+                remote_dns_outbound: " group:ExampleGroup ".into(),
             },
             DomainGroup {
                 name: "DirectLocal".into(),
@@ -428,6 +455,8 @@ mod tests {
                 fallback: "direct".into(),
                 enabled: true,
                 remote_dns: false,
+                remote_dns_server: String::new(),
+                remote_dns_outbound: String::new(),
             },
             DomainGroup {
                 name: "ProxyWithFlag".into(),
@@ -436,12 +465,20 @@ mod tests {
                 fallback: "default".into(),
                 enabled: true,
                 remote_dns: true,
+                remote_dns_server: String::new(),
+                remote_dns_outbound: String::new(),
             },
         ]);
-        assert!(rules.is_remote_dns_direct("sub.example.com"));
+        assert_eq!(
+            rules.match_remote_dns_direct("sub.example.com"),
+            Some((
+                "198.51.100.53:53".to_string(),
+                "group:ExampleGroup".to_string()
+            ))
+        );
         assert!(!rules.is_proxy("sub.example.com"));
-        assert!(!rules.is_remote_dns_direct("local.example.org"));
-        assert!(!rules.is_remote_dns_direct("proxy.example.net"));
-        assert!(!rules.is_remote_dns_direct("other.test"));
+        assert!(rules.match_remote_dns_direct("local.example.org").is_none());
+        assert!(rules.match_remote_dns_direct("proxy.example.net").is_none());
+        assert!(rules.match_remote_dns_direct("other.test").is_none());
     }
 }

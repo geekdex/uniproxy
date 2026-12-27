@@ -877,10 +877,18 @@ pub struct DomainGroup {
     #[serde(default = "default_supported")]
     pub enabled: bool,
     /// When `outbound == "__direct__"` and `remote_dns == true`, resolve `A` via
-    /// DNS-over-TCP (`1.1.1.1:53`) through the active default proxy node and return
-    /// the real IP directly instead of Fake-IP (avoids GFW DNS poisoning on direct CDN hosts).
+    /// DNS-over-TCP through a proxy node and return the real IP directly instead of
+    /// Fake-IP (avoids GFW DNS poisoning on direct CDN hosts).
     #[serde(default)]
     pub remote_dns: bool,
+    /// Explicit remote DNS server IP or `IP:port` when `remote_dns == true`
+    /// (e.g. `"1.1.1.1"` or `"1.1.1.1:53"`). Empty defaults to `"1.1.1.1:53"`.
+    #[serde(default)]
+    pub remote_dns_server: String,
+    /// Explicit outbound used to carry the remote DNS query when `remote_dns == true`:
+    /// `"__default__"`, `"group:<name>"`, or a specific node tag. Empty defaults to `"__default__"`.
+    #[serde(default)]
+    pub remote_dns_outbound: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

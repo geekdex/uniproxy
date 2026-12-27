@@ -839,6 +839,21 @@ impl AppState {
         None
     }
 
+    /// Resolve a proxy node from an explicit outbound selector (`""` / `"__default__"`,
+    /// `"group:<name>"`, or a specific node tag). Returns `None` for `"__direct__"` or missing nodes.
+    pub fn resolve_outbound_node(&self, outbound: &str) -> Option<ProxyNode> {
+        let ob = outbound.trim();
+        if ob.is_empty() || ob == "__default__" {
+            self.current_default_node()
+        } else if ob == "__direct__" {
+            None
+        } else if let Some(group_name) = ob.strip_prefix("group:") {
+            self.resolve_outbound_group_node(group_name)
+        } else {
+            self.find_supported_node(ob)
+        }
+    }
+
     pub fn select_node_by_tag(&self, tag: &str) -> Result<(), String> {
         let nodes = self.nodes.read().unwrap();
         let node = nodes
@@ -2720,6 +2735,8 @@ mod tests {
                 fallback: "direct".into(),
                 enabled: true,
                 remote_dns: false,
+                remote_dns_server: String::new(),
+                remote_dns_outbound: String::new(),
             },
             DomainGroup {
                 name: "AI 服务".into(),
@@ -2728,6 +2745,8 @@ mod tests {
                 fallback: "direct".into(),
                 enabled: true,
                 remote_dns: false,
+                remote_dns_server: String::new(),
+                remote_dns_outbound: String::new(),
             },
         ]));
         let pool = Arc::new(FakeIpPool::new(Ipv4Addr::new(198, 19, 240, 0), 4096));
@@ -2776,6 +2795,8 @@ mod tests {
                 fallback: "direct".into(),
                 enabled: true,
                 remote_dns: false,
+                remote_dns_server: String::new(),
+                remote_dns_outbound: String::new(),
             },
             DomainGroup {
                 name: "组B".into(),
@@ -2784,6 +2805,8 @@ mod tests {
                 fallback: "direct".into(),
                 enabled: true,
                 remote_dns: false,
+                remote_dns_server: String::new(),
+                remote_dns_outbound: String::new(),
             },
         ]);
         assert_eq!(dups.len(), 1);
@@ -2834,6 +2857,8 @@ mod tests {
                 fallback: "direct".into(),
                 enabled: true,
                 remote_dns: false,
+                remote_dns_server: String::new(),
+                remote_dns_outbound: String::new(),
             },
             DomainGroup {
                 name: "DynGroupBind".into(),
@@ -2842,6 +2867,8 @@ mod tests {
                 fallback: "direct".into(),
                 enabled: true,
                 remote_dns: false,
+                remote_dns_server: String::new(),
+                remote_dns_outbound: String::new(),
             },
             DomainGroup {
                 name: "StaticGroupBind".into(),
@@ -2850,6 +2877,8 @@ mod tests {
                 fallback: "direct".into(),
                 enabled: true,
                 remote_dns: false,
+                remote_dns_server: String::new(),
+                remote_dns_outbound: String::new(),
             },
         ]));
         let pool = Arc::new(FakeIpPool::new(Ipv4Addr::new(198, 19, 240, 0), 4096));
@@ -2947,6 +2976,8 @@ mod tests {
                 fallback: "default".into(),
                 enabled: true,
                 remote_dns: false,
+                remote_dns_server: String::new(),
+                remote_dns_outbound: String::new(),
             },
             DomainGroup {
                 name: "FallbackDirect".into(),
@@ -2955,6 +2986,8 @@ mod tests {
                 fallback: "direct".into(),
                 enabled: true,
                 remote_dns: false,
+                remote_dns_server: String::new(),
+                remote_dns_outbound: String::new(),
             },
         ]));
         let pool = Arc::new(FakeIpPool::new(Ipv4Addr::new(198, 19, 240, 0), 4096));
@@ -3128,6 +3161,8 @@ mod tests {
                 fallback: "direct".into(),
                 enabled: true,
                 remote_dns: false,
+                remote_dns_server: String::new(),
+                remote_dns_outbound: String::new(),
             },
             DomainGroup {
                 name: "StaticSubGroup".into(),
@@ -3136,6 +3171,8 @@ mod tests {
                 fallback: "direct".into(),
                 enabled: true,
                 remote_dns: false,
+                remote_dns_server: String::new(),
+                remote_dns_outbound: String::new(),
             },
         ]));
         let pool = Arc::new(FakeIpPool::new(Ipv4Addr::new(198, 19, 240, 0), 4096));
@@ -3271,6 +3308,8 @@ mod tests {
             fallback: "direct".into(),
             enabled: true,
             remote_dns: false,
+            remote_dns_server: String::new(),
+            remote_dns_outbound: String::new(),
         }]));
         let pool = Arc::new(FakeIpPool::new(Ipv4Addr::new(198, 19, 240, 0), 4096));
         let st = AppState::new(
@@ -3476,6 +3515,8 @@ mod tests {
                 fallback: "direct".into(),
                 enabled: true,
                 remote_dns: false,
+                remote_dns_server: String::new(),
+                remote_dns_outbound: String::new(),
             },
             DomainGroup {
                 name: "办公内网".into(),
@@ -3484,6 +3525,8 @@ mod tests {
                 fallback: "direct".into(),
                 enabled: true,
                 remote_dns: false,
+                remote_dns_server: String::new(),
+                remote_dns_outbound: String::new(),
             },
             DomainGroup {
                 name: "日常代理".into(),
@@ -3492,6 +3535,8 @@ mod tests {
                 fallback: "direct".into(),
                 enabled: true,
                 remote_dns: false,
+                remote_dns_server: String::new(),
+                remote_dns_outbound: String::new(),
             },
         ]));
         let pool = Arc::new(FakeIpPool::new(Ipv4Addr::new(198, 19, 240, 0), 4096));
@@ -3794,6 +3839,8 @@ mod tests {
             enabled: false,
             fallback: "direct".to_string(),
             remote_dns: false,
+            remote_dns_server: String::new(),
+            remote_dns_outbound: String::new(),
         };
 
         let pool = Arc::new(FakeIpPool::new(Ipv4Addr::new(198, 19, 240, 0), 4096));
@@ -4070,6 +4117,8 @@ mod tests {
             fallback: "direct".into(),
             enabled: true,
             remote_dns: false,
+            remote_dns_server: String::new(),
+            remote_dns_outbound: String::new(),
         }]));
         let st = AppState::new(
             vec![dummy_node("US-1")],
@@ -4680,6 +4729,8 @@ mod tests {
             fallback: "direct".to_string(),
             enabled: false,
             remote_dns: false,
+            remote_dns_server: String::new(),
+            remote_dns_outbound: String::new(),
         }]));
         let pool = Arc::new(FakeIpPool::new(Ipv4Addr::new(198, 19, 240, 0), 4096));
         let st = AppState::new(
@@ -4725,6 +4776,8 @@ mod tests {
             fallback: "direct".to_string(),
             enabled: true,
             remote_dns: false,
+            remote_dns_server: String::new(),
+            remote_dns_outbound: String::new(),
         }]);
         let (keep_ovpn2, keep_wg2) = collect_referenced_tunnel_keys(&st);
         assert!(keep_ovpn2.contains(&crate::protocol::openvpn::ovpn_pool_key(&ovpn)));
