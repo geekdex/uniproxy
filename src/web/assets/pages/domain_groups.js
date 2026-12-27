@@ -896,6 +896,29 @@ function formatRemoteDnsSummary(g) {
         : obVal;
   return `${srv} · 经 ${obLabel}`;
 }
+const REMOTE_DNS_PRESETS = ["1.1.1.1:53", "8.8.8.8:53", "9.9.9.9:53"];
+function normalizeRemoteDnsPresetValue(raw) {
+  const s = (raw || "").trim();
+  if (!s) return "1.1.1.1:53";
+  const withPort = s.includes(":") ? s : `${s}:53`;
+  return REMOTE_DNS_PRESETS.includes(withPort) ? withPort : "custom";
+}
+function onDgRemoteDnsPresetChange() {
+  const preset = document.getElementById("dg-edit-remote-dns-preset")?.value || "1.1.1.1:53";
+  const input = document.getElementById("dg-edit-remote-dns-server");
+  if (!input) return;
+  if (preset === "custom") {
+    input.focus();
+  } else {
+    input.value = preset;
+  }
+}
+function syncDgRemoteDnsPresetFromInput() {
+  const input = document.getElementById("dg-edit-remote-dns-server");
+  const presetSel = document.getElementById("dg-edit-remote-dns-preset");
+  if (!input || !presetSel) return;
+  presetSel.value = normalizeRemoteDnsPresetValue(input.value);
+}
 function syncDgRemoteDnsVisibility() {
   const ob = document.getElementById("dg-edit-outbound")?.value || "";
   const wrap = document.getElementById("dg-edit-remote-dns-wrap");
@@ -930,6 +953,7 @@ function openDgModal(idx) {
   if (rdns) rdns.checked = !!g.remote_dns;
   const rdnsSrv = document.getElementById("dg-edit-remote-dns-server");
   if (rdnsSrv) rdnsSrv.value = (g.remote_dns_server || "").trim();
+  syncDgRemoteDnsPresetFromInput();
   const rdnsOb = document.getElementById("dg-edit-remote-dns-outbound");
   if (rdnsOb) {
     const obVal = (g.remote_dns_outbound || "").trim() || "__default__";

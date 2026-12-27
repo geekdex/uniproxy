@@ -179,8 +179,16 @@
         </label>
         <div id="dg-edit-remote-dns-opts" class="row2" style="display:none;margin-top:8px;">
           <div class="field" style="margin-bottom:0;">
-            <label>远程 DNS 服务器（IP 或 IP:端口）</label>
-            <input type="text" id="dg-edit-remote-dns-server" placeholder="1.1.1.1:53">
+            <label>远程 DNS 服务器（可选推荐或自定义）</label>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <select id="dg-edit-remote-dns-preset" onchange="onDgRemoteDnsPresetChange()" style="flex:0 0 auto;width:auto;">
+                <option value="1.1.1.1:53">Cloudflare (1.1.1.1:53)</option>
+                <option value="8.8.8.8:53">Google (8.8.8.8:53)</option>
+                <option value="9.9.9.9:53">Quad9 (9.9.9.9:53)</option>
+                <option value="custom">自定义</option>
+              </select>
+              <input type="text" id="dg-edit-remote-dns-server" placeholder="1.1.1.1:53" oninput="syncDgRemoteDnsPresetFromInput()" style="flex:1;min-width:120px;">
+            </div>
           </div>
           <div class="field" style="margin-bottom:0;">
             <label>远程 DNS 经由代理</label>
