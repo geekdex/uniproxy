@@ -215,6 +215,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         saved_dns_upstreams,
         saved_dns_fallback_upstreams,
         saved_ip_redirects,
+        saved_block_ipv6_dns,
+        saved_tproxy_whitelist_enabled,
+        saved_tproxy_whitelist,
     ) = if let Some(ref sp) = state_path {
         if let Some(st) = config::load_saved_state(sp) {
             eprintln!(
@@ -241,6 +244,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 st.dns_upstreams,
                 st.dns_fallback_upstreams,
                 st.ip_redirects,
+                st.block_ipv6_dns,
+                st.tproxy_whitelist_enabled,
+                st.tproxy_whitelist,
             )
         } else {
             (
@@ -256,6 +262,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 false,
                 Vec::new(),
                 None,
+                Vec::new(),
+                true,
+                false,
                 Vec::new(),
             )
         }
@@ -273,6 +282,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             false,
             Vec::new(),
             None,
+            Vec::new(),
+            true,
+            false,
             Vec::new(),
         )
     };
@@ -448,6 +460,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             )
             .with_ip_rules(ip_rules, tcp_v6_port)
             .with_ip_redirects(saved_ip_redirects)
+            .with_tproxy_policy(
+                saved_block_ipv6_dns,
+                saved_tproxy_whitelist_enabled,
+                saved_tproxy_whitelist,
+            )
             .with_mixed_listen_ip(mixed_listen.ip())
             .with_max_active_conns(profile.max_active_conns)
             .with_urltest_concurrency(profile.urltest_concurrency)

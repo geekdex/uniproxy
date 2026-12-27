@@ -795,10 +795,14 @@ fn disable_gateway_tproxy(lan_if: &str) {
         ) {}
         let _ = run_iptables_cmd(bin, &["-t", "nat", "-F", "UNIPROXY"]);
         let _ = run_iptables_cmd(bin, &["-t", "nat", "-X", "UNIPROXY"]);
+        let _ = run_iptables_cmd(bin, &["-t", "nat", "-F", "UNIPROXY_PROXY"]);
+        let _ = run_iptables_cmd(bin, &["-t", "nat", "-X", "UNIPROXY_PROXY"]);
 
         while run_iptables_cmd(bin, &["-D", "FORWARD", "-i", lan_if, "-j", "UNIPROXY_FWD"]) {}
         let _ = run_iptables_cmd(bin, &["-F", "UNIPROXY_FWD"]);
         let _ = run_iptables_cmd(bin, &["-X", "UNIPROXY_FWD"]);
+        let _ = run_iptables_cmd(bin, &["-F", "UNIPROXY_FWD_PROXY"]);
+        let _ = run_iptables_cmd(bin, &["-X", "UNIPROXY_FWD_PROXY"]);
 
         while run_iptables_cmd(bin, &["-D", "INPUT", "-i", lan_if, "-j", "UNIPROXY_IN"]) {}
         let _ = run_iptables_cmd(bin, &["-F", "UNIPROXY_IN"]);
@@ -864,12 +868,122 @@ pub fn cleanup_all_tproxy(lan_if: Option<&str>) {
     }
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct TproxyPolicy {
+    pub block_ipv6_dns: bool,
+    pub whitelist_enabled: bool,
+    pub whitelist_ips: Vec<String>,
+}
+
+impl Default for TproxyPolicy {
+    fn default() -> Self {
+        Self {
+            block_ipv6_dns: true,
+            whitelist_enabled: false,
+            whitelist_ips: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+pub struct TproxyApplyStatus {
+    pub ipv6_dns_blocked: bool,
+    /// True when whitelist mode is active and IPv6 DNS blocking is scoped by source MAC.
+    pub ipv6_dns_mac_filtered: bool,
+    /// Optional human-readable hint when a requested capability is unavailable or degraded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct LanClientInfo {
+    pub ip: String,
+    pub mac: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+pub struct FirewallCapabilities {
+    pub has_iptables: bool,
+    pub has_ip6tables: bool,
+    pub has_nft: bool,
+    /// Only populated when `deep_probe` is requested (unhooked temporary chain, zero traffic impact).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ip6_reject_supported: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ip6_tcp_reset_supported: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ip6_mac_match_supported: Option<bool>,
+}
+
+/// Probe host firewall commands and (when `deep_probe` is true) kernel ip6tables modules
+/// using an unhooked temporary chain that is immediately removed (zero traffic impact).
+pub fn probe_firewall_capabilities(deep_probe: bool) -> FirewallCapabilities {
+    let has_iptables = has_cmd("iptables");
+    let has_ip6tables = has_cmd("ip6tables");
+    let has_nft = has_cmd("nft");
+    let mut caps = FirewallCapabilities {
+        has_iptables,
+        has_ip6tables,
+        has_nft,
+        ip6_reject_supported: None,
+        ip6_tcp_reset_supported: None,
+        ip6_mac_match_supported: None,
+    };
+    if deep_probe && has_ip6tables {
+        const PROBE_CHAIN: &str = "UNIPROXY_CAP_PROBE";
+        let _ = run_ip6tables(&["-F", PROBE_CHAIN]);
+        let _ = run_ip6tables(&["-X", PROBE_CHAIN]);
+        if run_ip6tables(&["-N", PROBE_CHAIN]) {
+            caps.ip6_reject_supported = Some(run_ip6tables(&[
+                "-A",
+                PROBE_CHAIN,
+                "-p",
+                "udp",
+                "--dport",
+                "53",
+                "-j",
+                "REJECT",
+            ]));
+            caps.ip6_tcp_reset_supported = Some(run_ip6tables(&[
+                "-A",
+                PROBE_CHAIN,
+                "-p",
+                "tcp",
+                "--dport",
+                "53",
+                "-j",
+                "REJECT",
+                "--reject-with",
+                "tcp-reset",
+            ]));
+            caps.ip6_mac_match_supported = Some(run_ip6tables(&[
+                "-A",
+                PROBE_CHAIN,
+                "-m",
+                "mac",
+                "--mac-source",
+                "02:00:00:00:00:01",
+                "-j",
+                "RETURN",
+            ]));
+            let _ = run_ip6tables(&["-F", PROBE_CHAIN]);
+            let _ = run_ip6tables(&["-X", PROBE_CHAIN]);
+        } else {
+            caps.ip6_reject_supported = Some(false);
+            caps.ip6_tcp_reset_supported = Some(false);
+            caps.ip6_mac_match_supported = Some(false);
+        }
+    }
+    caps
+}
+
 fn build_local_nftables_script(
     dns_port: u16,
     tcp_port: u16,
     tcp_v6_port: Option<u16>,
     v4_rules: &[TproxyCidrRule],
     v6_rules: &[TproxyCidrRule],
+    block_ipv6_dns: bool,
 ) -> String {
     let mut s = String::new();
     s.push_str("table inet uniproxy {\n");
@@ -925,7 +1039,10 @@ fn build_local_nftables_script(
         "    meta mark {} return\n",
         LOCAL_OUTBOUND_MARK_HEX
     ));
-    s.push_str("    meta nfproto ipv6 udp dport 53 reject\n");
+    if block_ipv6_dns {
+        s.push_str("    meta nfproto ipv6 udp dport 53 reject\n");
+        s.push_str("    meta nfproto ipv6 tcp dport 53 reject with tcp reset\n");
+    }
     for r in v4_rules {
         let act = if r.is_direct { "return" } else { "reject" };
         s.push_str(&format!("    ip daddr {} udp dport 443 {}\n", r.cidr, act));
@@ -948,8 +1065,16 @@ fn enable_local_tproxy_nft(
     tcp_v6_port: Option<u16>,
     v4_rules: &[TproxyCidrRule],
     v6_rules: &[TproxyCidrRule],
-) -> Result<(), String> {
-    let s = build_local_nftables_script(dns_port, tcp_port, tcp_v6_port, v4_rules, v6_rules);
+    policy: &TproxyPolicy,
+) -> Result<TproxyApplyStatus, String> {
+    let s = build_local_nftables_script(
+        dns_port,
+        tcp_port,
+        tcp_v6_port,
+        v4_rules,
+        v6_rules,
+        policy.block_ipv6_dns,
+    );
 
     if !run_nft_script(&s) {
         disable_local_tproxy();
@@ -957,7 +1082,11 @@ fn enable_local_tproxy_nft(
             "写入 nftables 本机透明代理规则失败（需要 root 或 CAP_NET_ADMIN 权限）".to_string(),
         );
     }
-    Ok(())
+    Ok(TproxyApplyStatus {
+        ipv6_dns_blocked: policy.block_ipv6_dns,
+        ipv6_dns_mac_filtered: false,
+        warning: None,
+    })
 }
 
 fn enable_local_tproxy(
@@ -966,11 +1095,19 @@ fn enable_local_tproxy(
     tcp_v6_port: Option<u16>,
     v4_rules: &[TproxyCidrRule],
     v6_rules: &[TproxyCidrRule],
-) -> Result<(), String> {
+    policy: &TproxyPolicy,
+) -> Result<TproxyApplyStatus, String> {
     disable_local_tproxy();
 
     if has_cmd("nft") {
-        return enable_local_tproxy_nft(dns_port, tcp_port, tcp_v6_port, v4_rules, v6_rules);
+        return enable_local_tproxy_nft(
+            dns_port,
+            tcp_port,
+            tcp_v6_port,
+            v4_rules,
+            v6_rules,
+            policy,
+        );
     }
 
     let dns_p = dns_port.to_string();
@@ -1210,7 +1347,9 @@ fn enable_local_tproxy(
             }
         }
     }
-    if run_ip6tables(&["-N", "UNIPROXY_OUT_FWD"]) {
+    let mut ipv6_dns_blocked = false;
+    let mut warning = None;
+    if (policy.block_ipv6_dns || v6_nat_active) && run_ip6tables(&["-N", "UNIPROXY_OUT_FWD"]) {
         let _ = run_ip6tables(&[
             "-A",
             "UNIPROXY_OUT_FWD",
@@ -1221,16 +1360,48 @@ fn enable_local_tproxy(
             "-j",
             "RETURN",
         ]);
-        let _ = run_ip6tables(&[
-            "-A",
-            "UNIPROXY_OUT_FWD",
-            "-p",
-            "udp",
-            "--dport",
-            "53",
-            "-j",
-            "REJECT",
-        ]);
+        if policy.block_ipv6_dns {
+            let udp_ok = run_ip6tables(&[
+                "-A",
+                "UNIPROXY_OUT_FWD",
+                "-p",
+                "udp",
+                "--dport",
+                "53",
+                "-j",
+                "REJECT",
+            ]);
+            let tcp_ok = run_ip6tables(&[
+                "-A",
+                "UNIPROXY_OUT_FWD",
+                "-p",
+                "tcp",
+                "--dport",
+                "53",
+                "-j",
+                "REJECT",
+                "--reject-with",
+                "tcp-reset",
+            ]) || run_ip6tables(&[
+                "-A",
+                "UNIPROXY_OUT_FWD",
+                "-p",
+                "tcp",
+                "--dport",
+                "53",
+                "-j",
+                "REJECT",
+            ]);
+            if udp_ok && tcp_ok {
+                ipv6_dns_blocked = true;
+            } else if udp_ok {
+                ipv6_dns_blocked = true;
+                warning = Some("IPv6 DNS UDP/53 已拦截，但 TCP/53 拒绝规则写入失败".to_string());
+            } else {
+                warning =
+                    Some("当前系统不支持 ip6tables REJECT 拦截 IPv6 DNS（UDP/TCP 53）".to_string());
+            }
+        }
         if v6_nat_active {
             for r in v6_rules {
                 let target = if r.is_direct { "RETURN" } else { "REJECT" };
@@ -1248,16 +1419,116 @@ fn enable_local_tproxy(
                 ]);
             }
         }
-        let _ = run_ip6tables(&["-I", "OUTPUT", "1", "-j", "UNIPROXY_OUT_FWD"]);
+        if !run_ip6tables(&["-I", "OUTPUT", "1", "-j", "UNIPROXY_OUT_FWD"]) && policy.block_ipv6_dns
+        {
+            ipv6_dns_blocked = false;
+            warning = Some("挂载 ip6tables OUTPUT 规则失败，IPv6 DNS 拦截未生效".to_string());
+        }
+    } else if policy.block_ipv6_dns {
+        warning = Some("未检测到可用的 ip6tables，IPv6 DNS 拦截未生效".to_string());
     }
 
-    Ok(())
+    Ok(TproxyApplyStatus {
+        ipv6_dns_blocked,
+        ipv6_dns_mac_filtered: false,
+        warning,
+    })
+}
+
+fn add_ip6_dns_reject_rules(chain: &str, mac: Option<&str>) -> (bool, bool) {
+    let udp_ok = match mac {
+        Some(m) => run_ip6tables(&[
+            "-A",
+            chain,
+            "-m",
+            "mac",
+            "--mac-source",
+            m,
+            "-p",
+            "udp",
+            "--dport",
+            "53",
+            "-j",
+            "REJECT",
+        ]),
+        None => run_ip6tables(&["-A", chain, "-p", "udp", "--dport", "53", "-j", "REJECT"]),
+    };
+    let tcp_ok = match mac {
+        Some(m) => {
+            run_ip6tables(&[
+                "-A",
+                chain,
+                "-m",
+                "mac",
+                "--mac-source",
+                m,
+                "-p",
+                "tcp",
+                "--dport",
+                "53",
+                "-j",
+                "REJECT",
+                "--reject-with",
+                "tcp-reset",
+            ]) || run_ip6tables(&[
+                "-A",
+                chain,
+                "-m",
+                "mac",
+                "--mac-source",
+                m,
+                "-p",
+                "tcp",
+                "--dport",
+                "53",
+                "-j",
+                "REJECT",
+            ])
+        }
+        None => {
+            run_ip6tables(&[
+                "-A",
+                chain,
+                "-p",
+                "tcp",
+                "--dport",
+                "53",
+                "-j",
+                "REJECT",
+                "--reject-with",
+                "tcp-reset",
+            ]) || run_ip6tables(&["-A", chain, "-p", "tcp", "--dport", "53", "-j", "REJECT"])
+        }
+    };
+    (udp_ok, tcp_ok)
+}
+
+/// Match active LAN ARP clients against the IPv4/CIDR whitelist and return deduplicated MACs.
+pub(crate) fn match_whitelist_macs(
+    clients: &[LanClientInfo],
+    whitelist_ips: &[String],
+) -> Vec<String> {
+    let allow = crate::config::SourceIpAllowlist::from_entries(whitelist_ips);
+    if allow.is_empty() {
+        return Vec::new();
+    }
+    let mut macs = Vec::new();
+    let mut seen = HashSet::new();
+    for c in clients {
+        if let Ok(ip) = c.ip.parse::<Ipv4Addr>() {
+            if allow.matches(ip) && seen.insert(c.mac.to_ascii_lowercase()) {
+                macs.push(c.mac.to_ascii_lowercase());
+            }
+        }
+    }
+    macs
 }
 
 /// Install transparent proxy rules:
 /// - When `lan_if` is `Some(iface)`: gateway mode (`PREROUTING -i <iface>` + `FORWARD -i <iface>`),
 ///   preserving 100% stock FFE hardware offload on routers.
 /// - When `lan_if` is `None`: generic Linux host mode (`OUTPUT` chain + `SO_MARK` bypass).
+#[allow(clippy::too_many_arguments)]
 pub fn enable_tproxy(
     lan_if: Option<&str>,
     dns_port: u16,
@@ -1266,9 +1537,10 @@ pub fn enable_tproxy(
     v4_rules: &[TproxyCidrRule],
     v6_rules: &[TproxyCidrRule],
     dnat_rules: &[crate::config::IpRedirectRule],
-) -> Result<(), String> {
+    policy: &TproxyPolicy,
+) -> Result<TproxyApplyStatus, String> {
     let Some(lan_if) = lan_if else {
-        return enable_local_tproxy(dns_port, tcp_port, tcp_v6_port, v4_rules, v6_rules);
+        return enable_local_tproxy(dns_port, tcp_port, tcp_v6_port, v4_rules, v6_rules, policy);
     };
     disable_gateway_tproxy(lan_if);
 
@@ -1278,92 +1550,143 @@ pub fn enable_tproxy(
     if !run_iptables(&["-t", "nat", "-N", "UNIPROXY"]) {
         return Err("创建 iptables 链 UNIPROXY 失败（需要 root 权限）".to_string());
     }
-    let mut ok = run_iptables(&[
-        "-t",
-        "nat",
-        "-A",
-        "UNIPROXY",
-        "-p",
-        "udp",
-        "--dport",
-        "53",
-        "-j",
-        "REDIRECT",
-        "--to-ports",
-        &dns_p,
-    ]);
-    if ok {
-        for r in dnat_rules {
-            if !r.enabled {
-                continue;
-            }
-            let src_cidr = format!("{}/32", r.source_ip);
-            let port_s = r.port.to_string();
-            let dst = format!("{}:{}", r.target_ip, r.port);
-            if !run_iptables(&[
-                "-t",
-                "nat",
-                "-A",
-                "UNIPROXY",
-                "-p",
-                "tcp",
-                "-d",
-                &src_cidr,
-                "--dport",
-                &port_s,
-                "-j",
-                "DNAT",
-                "--to-destination",
-                &dst,
-            ]) {
-                ok = false;
-                break;
-            }
-        }
-    }
-    if ok {
-        for r in v4_rules {
-            let step = if r.is_direct {
-                run_iptables(&[
-                    "-t", "nat", "-A", "UNIPROXY", "-p", "tcp", "-d", &r.cidr, "-j", "RETURN",
-                ])
-            } else {
-                run_iptables(&[
+
+    // Determine target chain for NAT proxy rules:
+    // - Whitelist disabled: write straight into `UNIPROXY` (zero extra chain/hop).
+    // - Whitelist enabled & empty: `UNIPROXY` only contains `RETURN` (no devices proxied).
+    // - Whitelist enabled & non-empty: `UNIPROXY` dispatches matching `-s` to `UNIPROXY_PROXY`, then `RETURN`.
+    let mut ok = true;
+    let nat_target_chain = if policy.whitelist_enabled {
+        if policy.whitelist_ips.is_empty() {
+            ok = run_iptables(&["-t", "nat", "-A", "UNIPROXY", "-j", "RETURN"]);
+            None
+        } else if !run_iptables(&["-t", "nat", "-N", "UNIPROXY_PROXY"]) {
+            disable_gateway_tproxy(lan_if);
+            return Err("创建 iptables 链 UNIPROXY_PROXY 失败（需要 root 权限）".to_string());
+        } else {
+            for src in &policy.whitelist_ips {
+                if !run_iptables(&[
                     "-t",
                     "nat",
                     "-A",
                     "UNIPROXY",
+                    "-s",
+                    src,
+                    "-j",
+                    "UNIPROXY_PROXY",
+                ]) {
+                    ok = false;
+                    break;
+                }
+            }
+            ok = ok && run_iptables(&["-t", "nat", "-A", "UNIPROXY", "-j", "RETURN"]);
+            Some("UNIPROXY_PROXY")
+        }
+    } else {
+        Some("UNIPROXY")
+    };
+
+    if let Some(target_chain) = nat_target_chain {
+        ok = ok
+            && run_iptables(&[
+                "-t",
+                "nat",
+                "-A",
+                target_chain,
+                "-p",
+                "udp",
+                "--dport",
+                "53",
+                "-j",
+                "REDIRECT",
+                "--to-ports",
+                &dns_p,
+            ]);
+        if ok {
+            for r in dnat_rules {
+                if !r.enabled {
+                    continue;
+                }
+                let src_cidr = format!("{}/32", r.source_ip);
+                let port_s = r.port.to_string();
+                let dst = format!("{}:{}", r.target_ip, r.port);
+                if !run_iptables(&[
+                    "-t",
+                    "nat",
+                    "-A",
+                    target_chain,
                     "-p",
                     "tcp",
                     "-d",
-                    &r.cidr,
+                    &src_cidr,
+                    "--dport",
+                    &port_s,
                     "-j",
-                    "REDIRECT",
-                    "--to-ports",
-                    &tcp_p,
-                ])
-            };
-            if !step {
-                ok = false;
-                break;
+                    "DNAT",
+                    "--to-destination",
+                    &dst,
+                ]) {
+                    ok = false;
+                    break;
+                }
             }
         }
+        if ok {
+            for r in v4_rules {
+                let step = if r.is_direct {
+                    run_iptables(&[
+                        "-t",
+                        "nat",
+                        "-A",
+                        target_chain,
+                        "-p",
+                        "tcp",
+                        "-d",
+                        &r.cidr,
+                        "-j",
+                        "RETURN",
+                    ])
+                } else {
+                    run_iptables(&[
+                        "-t",
+                        "nat",
+                        "-A",
+                        target_chain,
+                        "-p",
+                        "tcp",
+                        "-d",
+                        &r.cidr,
+                        "-j",
+                        "REDIRECT",
+                        "--to-ports",
+                        &tcp_p,
+                    ])
+                };
+                if !step {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        ok = ok
+            && run_iptables(&[
+                "-t",
+                "nat",
+                "-A",
+                target_chain,
+                "-p",
+                "tcp",
+                "-d",
+                "198.19.240.0/20",
+                "-j",
+                "REDIRECT",
+                "--to-ports",
+                &tcp_p,
+            ]);
     }
-    ok =
-        ok && run_iptables(&[
-            "-t",
-            "nat",
-            "-A",
-            "UNIPROXY",
-            "-p",
-            "tcp",
-            "-d",
-            "198.19.240.0/20",
-            "-j",
-            "REDIRECT",
-            "--to-ports",
-            &tcp_p,
-        ]) && run_iptables(&[
+
+    ok = ok
+        && run_iptables(&[
             "-t",
             "nat",
             "-I",
@@ -1382,171 +1705,279 @@ pub fn enable_tproxy(
 
     // Best-effort QUIC fallback for proxied IPv4 CIDRs + DNATed 443 targets + Fake-IP range
     if run_iptables(&["-N", "UNIPROXY_FWD"]) {
-        for r in dnat_rules {
-            if !r.enabled || r.port != 443 {
-                continue;
+        let fwd_target_chain = if policy.whitelist_enabled {
+            if policy.whitelist_ips.is_empty() {
+                let _ = run_iptables(&["-A", "UNIPROXY_FWD", "-j", "RETURN"]);
+                None
+            } else if run_iptables(&["-N", "UNIPROXY_FWD_PROXY"]) {
+                for src in &policy.whitelist_ips {
+                    let _ = run_iptables(&[
+                        "-A",
+                        "UNIPROXY_FWD",
+                        "-s",
+                        src,
+                        "-j",
+                        "UNIPROXY_FWD_PROXY",
+                    ]);
+                }
+                let _ = run_iptables(&["-A", "UNIPROXY_FWD", "-j", "RETURN"]);
+                Some("UNIPROXY_FWD_PROXY")
+            } else {
+                None
             }
-            let src_cidr = format!("{}/32", r.source_ip);
+        } else {
+            Some("UNIPROXY_FWD")
+        };
+        if let Some(fc) = fwd_target_chain {
+            for r in dnat_rules {
+                if !r.enabled || r.port != 443 {
+                    continue;
+                }
+                let src_cidr = format!("{}/32", r.source_ip);
+                let _ = run_iptables(&[
+                    "-A",
+                    fc,
+                    "-p",
+                    "udp",
+                    "-d",
+                    &src_cidr,
+                    "--dport",
+                    "443",
+                    "-j",
+                    "REJECT",
+                    "--reject-with",
+                    "icmp-port-unreachable",
+                ]);
+            }
+            for r in v4_rules {
+                if r.is_direct {
+                    let _ = run_iptables(&[
+                        "-A", fc, "-p", "udp", "-d", &r.cidr, "--dport", "443", "-j", "RETURN",
+                    ]);
+                } else {
+                    let _ = run_iptables(&[
+                        "-A", fc, "-p", "udp", "-d", &r.cidr, "--dport", "443", "-j", "REJECT",
+                    ]);
+                }
+            }
             let _ = run_iptables(&[
+                "-A",
+                fc,
+                "-p",
+                "udp",
+                "-d",
+                "198.19.240.0/20",
+                "--dport",
+                "443",
+                "-j",
+                "REJECT",
+            ]);
+        }
+        let _ = run_iptables(&["-I", "FORWARD", "1", "-i", lan_if, "-j", "UNIPROXY_FWD"]);
+    }
+
+    // Best-effort IPv6 transparent proxy (only installed when whitelist is disabled and at least one non-direct IPv6 rule exists)
+    let mut v6_nat_active = false;
+    if !policy.whitelist_enabled {
+        if let Some(v6_p_num) = tcp_v6_port {
+            if v6_rules.iter().any(|r| !r.is_direct)
+                && run_ip6tables(&["-t", "nat", "-N", "UNIPROXY"])
+            {
+                let v6_p = v6_p_num.to_string();
+                let mut v6_ok = true;
+                for r in v6_rules {
+                    let step = if r.is_direct {
+                        run_ip6tables(&[
+                            "-t", "nat", "-A", "UNIPROXY", "-p", "tcp", "-d", &r.cidr, "-j",
+                            "RETURN",
+                        ])
+                    } else {
+                        run_ip6tables(&[
+                            "-t",
+                            "nat",
+                            "-A",
+                            "UNIPROXY",
+                            "-p",
+                            "tcp",
+                            "-d",
+                            &r.cidr,
+                            "-j",
+                            "REDIRECT",
+                            "--to-ports",
+                            &v6_p,
+                        ])
+                    };
+                    if !step {
+                        v6_ok = false;
+                        break;
+                    }
+                }
+                if v6_ok
+                    && run_ip6tables(&[
+                        "-t",
+                        "nat",
+                        "-I",
+                        "PREROUTING",
+                        "1",
+                        "-i",
+                        lan_if,
+                        "-j",
+                        "UNIPROXY",
+                    ])
+                {
+                    v6_nat_active = true;
+                } else {
+                    let _ = run_ip6tables(&["-t", "nat", "-F", "UNIPROXY"]);
+                    let _ = run_ip6tables(&["-t", "nat", "-X", "UNIPROXY"]);
+                }
+            }
+        }
+    }
+
+    // Best-effort IPv6 DNS (UDP/TCP 53) rejection on LAN INPUT & FORWARD so dual-stack LAN clients
+    // fall back to IPv4 DNS (redirected to UniProxy Fake-IP DNS) instead of leaking AAAA/real IPs.
+    // When whitelist mode is active, scope the rejection to whitelisted devices' MACs from ARP
+    // so non-whitelisted devices keep native IPv6 DNS untouched.
+    let mut ipv6_dns_blocked = false;
+    let mut ipv6_dns_mac_filtered = false;
+    let mut warning = None;
+
+    if policy.block_ipv6_dns {
+        if policy.whitelist_enabled {
+            ipv6_dns_mac_filtered = true;
+            let clients = collect_lan_clients(Some(lan_if));
+            let macs = match_whitelist_macs(&clients, &policy.whitelist_ips);
+            if macs.is_empty() {
+                warning = Some(
+                    "白名单模式已开启，但当前 ARP 表未匹配到在线白名单设备 MAC；为避免误伤其他设备，暂未拦截 IPv6 DNS，设备上线后请重新保存或刷新规则".to_string(),
+                );
+            } else {
+                let in_created = run_ip6tables(&["-N", "UNIPROXY_IN"]);
+                let fwd_created = run_ip6tables(&["-N", "UNIPROXY_FWD"]);
+                let mut any_udp_ok = false;
+                let mut any_tcp_ok = false;
+                for m in &macs {
+                    if in_created {
+                        let (u, t) = add_ip6_dns_reject_rules("UNIPROXY_IN", Some(m));
+                        any_udp_ok |= u;
+                        any_tcp_ok |= t;
+                    }
+                    if fwd_created {
+                        let (u, t) = add_ip6_dns_reject_rules("UNIPROXY_FWD", Some(m));
+                        any_udp_ok |= u;
+                        any_tcp_ok |= t;
+                    }
+                }
+                let in_hooked = in_created
+                    && any_udp_ok
+                    && run_ip6tables(&["-I", "INPUT", "1", "-i", lan_if, "-j", "UNIPROXY_IN"]);
+                let fwd_hooked = fwd_created
+                    && any_udp_ok
+                    && run_ip6tables(&["-I", "FORWARD", "1", "-i", lan_if, "-j", "UNIPROXY_FWD"]);
+                if in_hooked || fwd_hooked {
+                    ipv6_dns_blocked = true;
+                    if !any_tcp_ok {
+                        warning = Some(
+                            "已按白名单 MAC 拦截 IPv6 DNS UDP/53，但 TCP/53 拒绝规则写入失败"
+                                .to_string(),
+                        );
+                    }
+                } else {
+                    if in_created {
+                        let _ = run_ip6tables(&["-F", "UNIPROXY_IN"]);
+                        let _ = run_ip6tables(&["-X", "UNIPROXY_IN"]);
+                    }
+                    if fwd_created {
+                        let _ = run_ip6tables(&["-F", "UNIPROXY_FWD"]);
+                        let _ = run_ip6tables(&["-X", "UNIPROXY_FWD"]);
+                    }
+                    warning = Some(
+                        "当前系统不支持 ip6tables MAC 匹配或 REJECT 模块；为避免误伤其他设备，未开启全局 IPv6 DNS 拦截".to_string(),
+                    );
+                }
+            }
+        } else {
+            let in_created = run_ip6tables(&["-N", "UNIPROXY_IN"]);
+            let (in_u, in_t) = if in_created {
+                add_ip6_dns_reject_rules("UNIPROXY_IN", None)
+            } else {
+                (false, false)
+            };
+            let in_hooked = in_created
+                && in_u
+                && run_ip6tables(&["-I", "INPUT", "1", "-i", lan_if, "-j", "UNIPROXY_IN"]);
+
+            let fwd_created = run_ip6tables(&["-N", "UNIPROXY_FWD"]);
+            let (fwd_u, fwd_t) = if fwd_created {
+                add_ip6_dns_reject_rules("UNIPROXY_FWD", None)
+            } else {
+                (false, false)
+            };
+            if fwd_created && v6_nat_active {
+                for r in v6_rules {
+                    let target = if r.is_direct { "RETURN" } else { "REJECT" };
+                    let _ = run_ip6tables(&[
+                        "-A",
+                        "UNIPROXY_FWD",
+                        "-p",
+                        "udp",
+                        "-d",
+                        &r.cidr,
+                        "--dport",
+                        "443",
+                        "-j",
+                        target,
+                    ]);
+                }
+            }
+            let fwd_hooked = fwd_created
+                && (fwd_u || v6_nat_active)
+                && run_ip6tables(&["-I", "FORWARD", "1", "-i", lan_if, "-j", "UNIPROXY_FWD"]);
+
+            if in_hooked || (fwd_hooked && fwd_u) {
+                ipv6_dns_blocked = true;
+                if !(in_t || fwd_t) {
+                    warning =
+                        Some("IPv6 DNS UDP/53 已拦截，但 TCP/53 拒绝规则写入失败".to_string());
+                }
+            } else {
+                if in_created && !in_hooked {
+                    let _ = run_ip6tables(&["-F", "UNIPROXY_IN"]);
+                    let _ = run_ip6tables(&["-X", "UNIPROXY_IN"]);
+                }
+                if fwd_created && !fwd_hooked {
+                    let _ = run_ip6tables(&["-F", "UNIPROXY_FWD"]);
+                    let _ = run_ip6tables(&["-X", "UNIPROXY_FWD"]);
+                }
+                warning = Some(
+                    "未检测到可用的 ip6tables 或 REJECT 内核模块，IPv6 DNS 拦截未生效".to_string(),
+                );
+            }
+        }
+    } else if v6_nat_active && run_ip6tables(&["-N", "UNIPROXY_FWD"]) {
+        for r in v6_rules {
+            let target = if r.is_direct { "RETURN" } else { "REJECT" };
+            let _ = run_ip6tables(&[
                 "-A",
                 "UNIPROXY_FWD",
                 "-p",
                 "udp",
                 "-d",
-                &src_cidr,
+                &r.cidr,
                 "--dport",
                 "443",
                 "-j",
-                "REJECT",
-                "--reject-with",
-                "icmp-port-unreachable",
+                target,
             ]);
-        }
-        for r in v4_rules {
-            if r.is_direct {
-                let _ = run_iptables(&[
-                    "-A",
-                    "UNIPROXY_FWD",
-                    "-p",
-                    "udp",
-                    "-d",
-                    &r.cidr,
-                    "--dport",
-                    "443",
-                    "-j",
-                    "RETURN",
-                ]);
-            } else {
-                let _ = run_iptables(&[
-                    "-A",
-                    "UNIPROXY_FWD",
-                    "-p",
-                    "udp",
-                    "-d",
-                    &r.cidr,
-                    "--dport",
-                    "443",
-                    "-j",
-                    "REJECT",
-                ]);
-            }
-        }
-        let _ = run_iptables(&[
-            "-A",
-            "UNIPROXY_FWD",
-            "-p",
-            "udp",
-            "-d",
-            "198.19.240.0/20",
-            "--dport",
-            "443",
-            "-j",
-            "REJECT",
-        ]);
-        let _ = run_iptables(&["-I", "FORWARD", "1", "-i", lan_if, "-j", "UNIPROXY_FWD"]);
-    }
-
-    // Best-effort IPv6 transparent proxy (only installed when at least one non-direct IPv6 rule exists)
-    let mut v6_nat_active = false;
-    if let Some(v6_p_num) = tcp_v6_port {
-        if v6_rules.iter().any(|r| !r.is_direct) && run_ip6tables(&["-t", "nat", "-N", "UNIPROXY"])
-        {
-            let v6_p = v6_p_num.to_string();
-            let mut v6_ok = true;
-            for r in v6_rules {
-                let step = if r.is_direct {
-                    run_ip6tables(&[
-                        "-t", "nat", "-A", "UNIPROXY", "-p", "tcp", "-d", &r.cidr, "-j", "RETURN",
-                    ])
-                } else {
-                    run_ip6tables(&[
-                        "-t",
-                        "nat",
-                        "-A",
-                        "UNIPROXY",
-                        "-p",
-                        "tcp",
-                        "-d",
-                        &r.cidr,
-                        "-j",
-                        "REDIRECT",
-                        "--to-ports",
-                        &v6_p,
-                    ])
-                };
-                if !step {
-                    v6_ok = false;
-                    break;
-                }
-            }
-            if v6_ok
-                && run_ip6tables(&[
-                    "-t",
-                    "nat",
-                    "-I",
-                    "PREROUTING",
-                    "1",
-                    "-i",
-                    lan_if,
-                    "-j",
-                    "UNIPROXY",
-                ])
-            {
-                v6_nat_active = true;
-            } else {
-                let _ = run_ip6tables(&["-t", "nat", "-F", "UNIPROXY"]);
-                let _ = run_ip6tables(&["-t", "nat", "-X", "UNIPROXY"]);
-            }
-        }
-    }
-
-    // Best-effort IPv6 DNS (UDP/53) rejection on LAN INPUT & FORWARD so dual-stack LAN clients
-    // fall back to IPv4 DNS (redirected to UniProxy Fake-IP DNS) instead of leaking AAAA/real IPs.
-    // On IPv4-only routers where ip6tables is unavailable, these calls are harmless no-ops.
-    if run_ip6tables(&["-N", "UNIPROXY_IN"]) {
-        let _ = run_ip6tables(&[
-            "-A",
-            "UNIPROXY_IN",
-            "-p",
-            "udp",
-            "--dport",
-            "53",
-            "-j",
-            "REJECT",
-        ]);
-        let _ = run_ip6tables(&["-I", "INPUT", "1", "-i", lan_if, "-j", "UNIPROXY_IN"]);
-    }
-    if run_ip6tables(&["-N", "UNIPROXY_FWD"]) {
-        let _ = run_ip6tables(&[
-            "-A",
-            "UNIPROXY_FWD",
-            "-p",
-            "udp",
-            "--dport",
-            "53",
-            "-j",
-            "REJECT",
-        ]);
-        if v6_nat_active {
-            for r in v6_rules {
-                let target = if r.is_direct { "RETURN" } else { "REJECT" };
-                let _ = run_ip6tables(&[
-                    "-A",
-                    "UNIPROXY_FWD",
-                    "-p",
-                    "udp",
-                    "-d",
-                    &r.cidr,
-                    "--dport",
-                    "443",
-                    "-j",
-                    target,
-                ]);
-            }
         }
         let _ = run_ip6tables(&["-I", "FORWARD", "1", "-i", lan_if, "-j", "UNIPROXY_FWD"]);
     }
-    Ok(())
+
+    Ok(TproxyApplyStatus {
+        ipv6_dns_blocked,
+        ipv6_dns_mac_filtered,
+        warning,
+    })
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -1772,9 +2203,13 @@ pub(crate) fn parse_resolv_conf_ipv6_dns(content: &str) -> Option<String> {
     None
 }
 
-/// Parse `/proc/net/arp` to count active neighbor IPv4 devices (non-zero flags and non-zero MAC).
-pub(crate) fn parse_proc_net_arp_count(content: &str, filter_iface: Option<&str>) -> usize {
+/// Parse `/proc/net/arp` to list active neighbor IPv4 devices (non-zero flags and non-zero MAC).
+pub(crate) fn parse_proc_net_arp_clients(
+    content: &str,
+    filter_iface: Option<&str>,
+) -> Vec<LanClientInfo> {
     let mut seen = HashSet::new();
+    let mut out = Vec::new();
     for line in content.lines().skip(1).take(1024) {
         let cols: Vec<&str> = line.split_whitespace().collect();
         if cols.len() < 6 {
@@ -1792,11 +2227,28 @@ pub(crate) fn parse_proc_net_arp_count(content: &str, filter_iface: Option<&str>
                 continue;
             }
         }
-        if ip.parse::<Ipv4Addr>().is_ok() {
-            seen.insert(ip.to_string());
+        if let Ok(parsed_ip) = ip.parse::<Ipv4Addr>() {
+            if seen.insert(parsed_ip) {
+                out.push(LanClientInfo {
+                    ip: parsed_ip.to_string(),
+                    mac: mac.to_ascii_lowercase(),
+                });
+            }
         }
     }
-    seen.len()
+    out.sort_by_key(|c| c.ip.parse::<Ipv4Addr>().ok());
+    out
+}
+
+/// Read active LAN neighbor IPv4/MAC entries from `/proc/net/arp`.
+pub fn collect_lan_clients(lan_if: Option<&str>) -> Vec<LanClientInfo> {
+    let arp_txt = std::fs::read_to_string("/proc/net/arp").unwrap_or_default();
+    parse_proc_net_arp_clients(&arp_txt, lan_if)
+}
+
+/// Parse `/proc/net/arp` to count active neighbor IPv4 devices (non-zero flags and non-zero MAC).
+pub(crate) fn parse_proc_net_arp_count(content: &str, filter_iface: Option<&str>) -> usize {
+    parse_proc_net_arp_clients(content, filter_iface).len()
 }
 
 /// Collect primary IPv4 addresses per interface via `libc::getifaddrs` (zero subprocesses).
@@ -2145,11 +2597,36 @@ nameserver 192.0.2.53
             cidr: "2001:db8::/32".into(),
             is_direct: false,
         }];
-        let script = build_local_nftables_script(15353, 12345, Some(12346), &v4, &v6);
+        let script = build_local_nftables_script(15353, 12345, Some(12346), &v4, &v6, true);
         assert!(script.contains("meta nfproto ipv4 udp dport 53 redirect to :15353"));
         assert!(script.contains("meta nfproto ipv6 udp dport 53 reject"));
+        assert!(script.contains("meta nfproto ipv6 tcp dport 53 reject with tcp reset"));
         assert!(script.contains("ip daddr 198.19.240.0/20 udp dport 443 reject"));
         assert!(script.contains("ip6 daddr 2001:db8::/32 udp dport 443 reject"));
+
+        let script_no_v6 = build_local_nftables_script(15353, 12345, Some(12346), &v4, &v6, false);
+        assert!(!script_no_v6.contains("meta nfproto ipv6 udp dport 53 reject"));
+        assert!(!script_no_v6.contains("meta nfproto ipv6 tcp dport 53 reject"));
+    }
+
+    #[test]
+    fn test_parse_proc_net_arp_clients_and_match_whitelist_macs() {
+        let sample = "\
+IP address       HW type     Flags       HW address            Mask     Device
+198.51.100.20    0x1         0x2         AA:BB:CC:DD:EE:02     *        br-lan
+198.51.100.10    0x1         0x2         AA:BB:CC:DD:EE:01     *        br-lan
+198.51.100.30    0x1         0x0         00:00:00:00:00:00     *        br-lan
+203.0.113.10     0x1         0x2         AA:BB:CC:DD:EE:03     *        eth0
+";
+        let clients = parse_proc_net_arp_clients(sample, Some("br-lan"));
+        assert_eq!(clients.len(), 2);
+        assert_eq!(clients[0].ip, "198.51.100.10");
+        assert_eq!(clients[0].mac, "aa:bb:cc:dd:ee:01");
+        assert_eq!(clients[1].ip, "198.51.100.20");
+        let macs = match_whitelist_macs(&clients, &["198.51.100.20".into()]);
+        assert_eq!(macs, vec!["aa:bb:cc:dd:ee:02"]);
+        let cidr_macs = match_whitelist_macs(&clients, &["198.51.100.0/24".into()]);
+        assert_eq!(cidr_macs, vec!["aa:bb:cc:dd:ee:01", "aa:bb:cc:dd:ee:02"]);
     }
 
     #[test]

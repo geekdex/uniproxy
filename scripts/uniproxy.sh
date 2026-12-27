@@ -94,7 +94,9 @@ cleanup_tproxy() {
                     while $bin -D INPUT -i "$iface" -j UNIPROXY_IN 2>/dev/null; do :; done
                 done
                 $bin -t nat -F UNIPROXY 2>/dev/null; $bin -t nat -X UNIPROXY 2>/dev/null
+                $bin -t nat -F UNIPROXY_PROXY 2>/dev/null; $bin -t nat -X UNIPROXY_PROXY 2>/dev/null
                 $bin -F UNIPROXY_FWD 2>/dev/null; $bin -X UNIPROXY_FWD 2>/dev/null
+                $bin -F UNIPROXY_FWD_PROXY 2>/dev/null; $bin -X UNIPROXY_FWD_PROXY 2>/dev/null
                 $bin -F UNIPROXY_IN 2>/dev/null; $bin -X UNIPROXY_IN 2>/dev/null
             fi
             if $bin -t nat -L UNIPROXY_OUT -n >/dev/null 2>&1; then

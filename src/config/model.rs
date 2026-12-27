@@ -797,6 +797,17 @@ pub struct SavedState {
     /// Empty by default; never modified implicitly.
     #[serde(default)]
     pub ip_redirects: Vec<IpRedirectRule>,
+    /// Reject IPv6 DNS (UDP/TCP 53) when transparent proxy is active so dual-stack
+    /// clients fall back to IPv4 Fake-IP DNS instead of bypassing the proxy.
+    #[serde(default = "default_supported")]
+    pub block_ipv6_dns: bool,
+    /// When true, gateway transparent proxy only intercepts traffic from source IPv4
+    /// addresses/CIDRs listed in `tproxy_whitelist`.
+    #[serde(default)]
+    pub tproxy_whitelist_enabled: bool,
+    /// Explicit source IPv4 / CIDR whitelist entries for gateway transparent proxy.
+    #[serde(default)]
+    pub tproxy_whitelist: Vec<String>,
 }
 
 fn default_ip_redirect_port() -> u16 {
@@ -860,6 +871,127 @@ pub fn validate_and_normalize_ip_redirects(
             enabled: r.enabled,
             note,
         });
+    }
+    Ok(out)
+}
+
+pub const MAX_TPROXY_WHITELIST_ENTRIES: usize = 256;
+
+/// Pre-compiled IPv4 source allowlist for lock-free / zero-allocation hot-path matching.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SourceIpAllowlist {
+    /// `(network_u32, mask_u32)` in host byte order.
+    cidrs: Vec<(u32, u32)>,
+}
+
+impl SourceIpAllowlist {
+    pub fn from_entries(entries: &[String]) -> Self {
+        let mut cidrs = Vec::with_capacity(entries.len());
+        for raw in entries {
+            if let Some((net, mask)) = parse_ipv4_or_cidr(raw) {
+                cidrs.push((net, mask));
+            }
+        }
+        Self { cidrs }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.cidrs.is_empty()
+    }
+
+    pub fn matches(&self, ip: std::net::Ipv4Addr) -> bool {
+        let v = u32::from(ip);
+        self.cidrs.iter().any(|&(net, mask)| (v & mask) == net)
+    }
+}
+
+fn parse_ipv4_or_cidr(raw: &str) -> Option<(u32, u32)> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let (ip_s, prefix) = match s.split_once('/') {
+        Some((ip, p)) => (ip.trim(), p.trim().parse::<u8>().ok()?),
+        None => (s, 32),
+    };
+    if prefix > 32 {
+        return None;
+    }
+    let ip: std::net::Ipv4Addr = ip_s.parse().ok()?;
+    if ip.is_unspecified() || ip.is_multicast() {
+        return None;
+    }
+    let mask = if prefix == 0 {
+        return None; // Reject 0.0.0.0/0 as a whitelist entry
+    } else {
+        u32::MAX << (32 - prefix)
+    };
+    let net = u32::from(ip) & mask;
+    Some((net, mask))
+}
+
+/// Validate and normalize source IPv4 / CIDR whitelist entries for gateway transparent proxy.
+pub fn validate_and_normalize_tproxy_whitelist(
+    entries: Vec<String>,
+) -> Result<Vec<String>, String> {
+    use std::collections::HashSet;
+    use std::net::Ipv4Addr;
+
+    let mut out = Vec::with_capacity(entries.len());
+    let mut seen: HashSet<(u32, u32)> = HashSet::new();
+
+    for (idx, raw) in entries.into_iter().enumerate() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if out.len() >= MAX_TPROXY_WHITELIST_ENTRIES {
+            return Err(format!(
+                "白名单条目数量不能超过 {} 条",
+                MAX_TPROXY_WHITELIST_ENTRIES
+            ));
+        }
+        let (ip_s, prefix) = match trimmed.split_once('/') {
+            Some((ip, p)) => {
+                let p_num: u8 = p
+                    .trim()
+                    .parse()
+                    .map_err(|_| format!("第 {} 条白名单 CIDR 前缀无效：{}", idx + 1, trimmed))?;
+                if p_num == 0 || p_num > 32 {
+                    return Err(format!(
+                        "第 {} 条白名单 CIDR 前缀必须在 1-32 之间：{}",
+                        idx + 1,
+                        trimmed
+                    ));
+                }
+                (ip.trim(), p_num)
+            }
+            None => (trimmed, 32),
+        };
+        let ip: Ipv4Addr = ip_s.parse().map_err(|_| {
+            format!(
+                "第 {} 条白名单仅支持 IPv4 地址或 IPv4 CIDR：{}",
+                idx + 1,
+                trimmed
+            )
+        })?;
+        if ip.is_unspecified() || ip.is_multicast() {
+            return Err(format!(
+                "第 {} 条白名单不能使用 0.0.0.0 或组播地址：{}",
+                idx + 1,
+                trimmed
+            ));
+        }
+        let mask = u32::MAX << (32 - prefix);
+        let net = u32::from(ip) & mask;
+        let canonical = if prefix == 32 {
+            ip.to_string()
+        } else {
+            format!("{}/{}", Ipv4Addr::from(net), prefix)
+        };
+        if seen.insert((net, mask)) {
+            out.push(canonical);
+        }
     }
     Ok(out)
 }
@@ -1906,5 +2038,44 @@ mod tests {
         }])
         .expect("capped note");
         assert_eq!(capped[0].note.chars().count(), 64);
+    }
+
+    #[test]
+    fn test_validate_and_normalize_tproxy_whitelist() {
+        let out = validate_and_normalize_tproxy_whitelist(vec![
+            " 198.51.100.10 ".into(),
+            "198.51.100.10/32".into(), // duplicate canonical
+            "198.51.100.55/24".into(), // host bits cleared
+            "".into(),                 // blank skipped
+            "203.0.113.0/24".into(),
+        ])
+        .expect("valid whitelist");
+        assert_eq!(
+            out,
+            vec!["198.51.100.10", "198.51.100.0/24", "203.0.113.0/24"]
+        );
+
+        assert!(validate_and_normalize_tproxy_whitelist(vec!["0.0.0.0".into()]).is_err());
+        assert!(validate_and_normalize_tproxy_whitelist(vec!["0.0.0.0/0".into()]).is_err());
+        assert!(validate_and_normalize_tproxy_whitelist(vec!["224.0.0.1".into()]).is_err());
+        assert!(validate_and_normalize_tproxy_whitelist(vec!["2001:db8::1".into()]).is_err());
+        assert!(validate_and_normalize_tproxy_whitelist(vec!["198.51.100.1/33".into()]).is_err());
+
+        let allow = SourceIpAllowlist::from_entries(&out);
+        assert!(allow.matches("198.51.100.10".parse().unwrap()));
+        assert!(allow.matches("198.51.100.99".parse().unwrap()));
+        assert!(allow.matches("203.0.113.42".parse().unwrap()));
+        assert!(!allow.matches("192.0.2.1".parse().unwrap()));
+
+        // Backward compatibility: older SavedState defaults block_ipv6_dns=true, whitelist_enabled=false
+        let old_state = r#"{
+            "active_node_tag": "",
+            "nodes": [],
+            "groups": []
+        }"#;
+        let parsed: SavedState = serde_json::from_str(old_state).expect("old state json");
+        assert!(parsed.block_ipv6_dns);
+        assert!(!parsed.tproxy_whitelist_enabled);
+        assert!(parsed.tproxy_whitelist.is_empty());
     }
 }

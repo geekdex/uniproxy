@@ -540,89 +540,102 @@ pub async fn run_dns_server(
             continue;
         }
         let req_slice = &buf[..n];
-        if let Some(q) = parse_question(req_slice) {
-            if q.qclass == QCLASS_IN && rules.is_proxy(&q.name) {
-                if q.qtype == QTYPE_A {
-                    let fake_ip = pool.get_or_alloc(&q.name);
-                    let resp = build_fake_a_response(req_slice, &q, fake_ip);
-                    let _ = sock.send_to(&resp, peer).await;
-                    eprintln!(
-                        "[dns] PROXY  {} -> {} (from {})",
-                        q.name,
-                        fake_ip,
-                        peer.ip()
-                    );
-                    continue;
-                } else if matches!(q.qtype, QTYPE_AAAA | QTYPE_SVCB | QTYPE_HTTPS) {
-                    let resp = build_nodata_response(req_slice, &q);
-                    let _ = sock.send_to(&resp, peer).await;
-                    continue;
-                }
-            }
-            if q.qclass == QCLASS_IN {
-                if let Some((rdns_server_raw, rdns_outbound_raw)) =
-                    rules.match_remote_dns_direct(&q.name)
-                {
-                    if matches!(q.qtype, QTYPE_AAAA | QTYPE_SVCB | QTYPE_HTTPS) {
+        let client_proxied = local_host_mode
+            || remote_state
+                .as_ref()
+                .map(|st| st.is_dns_client_proxied(peer.ip()))
+                .unwrap_or(true);
+        if client_proxied {
+            if let Some(q) = parse_question(req_slice) {
+                if q.qclass == QCLASS_IN && rules.is_proxy(&q.name) {
+                    if q.qtype == QTYPE_A {
+                        let fake_ip = pool.get_or_alloc(&q.name);
+                        let resp = build_fake_a_response(req_slice, &q, fake_ip);
+                        let _ = sock.send_to(&resp, peer).await;
+                        eprintln!(
+                            "[dns] PROXY  {} -> {} (from {})",
+                            q.name,
+                            fake_ip,
+                            peer.ip()
+                        );
+                        continue;
+                    } else if matches!(q.qtype, QTYPE_AAAA | QTYPE_SVCB | QTYPE_HTTPS) {
                         let resp = build_nodata_response(req_slice, &q);
                         let _ = sock.send_to(&resp, peer).await;
                         continue;
                     }
-                    if q.qtype == QTYPE_A {
-                        if let (Some(st), Some(dns_server)) = (
-                            remote_state.as_ref(),
-                            parse_remote_dns_server(&rdns_server_raw),
-                        ) {
-                            let outbound_key = if rdns_outbound_raw.is_empty() {
-                                "__default__"
-                            } else {
-                                rdns_outbound_raw.as_str()
-                            };
-                            let cache_key = format!(
-                                "{}|{}|{}",
-                                q.name.to_ascii_lowercase(),
-                                dns_server,
-                                outbound_key
-                            );
-                            if let Some(mut cached) = remote_cache.get(&cache_key, Instant::now()) {
-                                if cached.len() >= 2 && req_slice.len() >= 2 {
-                                    cached[0] = req_slice[0];
-                                    cached[1] = req_slice[1];
-                                }
-                                let _ = sock.send_to(&cached, peer).await;
-                                continue;
-                            }
-                            if let Some(node) = st.resolve_outbound_node(outbound_key) {
-                                let req = req_slice.to_vec();
-                                let sock_clone = Arc::clone(&sock);
-                                let cache_clone = Arc::clone(&remote_cache);
-                                let upstreams_fb = Arc::clone(&current_upstreams);
-                                let health_fb = Arc::clone(&health);
-                                let pref = st.get_ip_preference();
-                                tokio::spawn(async move {
-                                    if let Some(resp) = forward_dns_query_via_proxy(
-                                        &req,
-                                        dns_server,
-                                        &node,
-                                        pref,
-                                        REMOTE_DNS_TIMEOUT,
-                                    )
-                                    .await
-                                    {
-                                        cache_clone.insert(cache_key, resp.clone(), Instant::now());
-                                        let _ = sock_clone.send_to(&resp, peer).await;
-                                    } else if let Some(resp) = forward_dns_query_with_health(
-                                        &req,
-                                        &upstreams_fb,
-                                        DNS_UPSTREAM_TIMEOUT,
-                                        Some(&health_fb),
-                                    )
-                                    .await
-                                    {
-                                        let _ = sock_clone.send_to(&resp, peer).await;
+                }
+                if q.qclass == QCLASS_IN {
+                    if let Some((rdns_server_raw, rdns_outbound_raw)) =
+                        rules.match_remote_dns_direct(&q.name)
+                    {
+                        if matches!(q.qtype, QTYPE_AAAA | QTYPE_SVCB | QTYPE_HTTPS) {
+                            let resp = build_nodata_response(req_slice, &q);
+                            let _ = sock.send_to(&resp, peer).await;
+                            continue;
+                        }
+                        if q.qtype == QTYPE_A {
+                            if let (Some(st), Some(dns_server)) = (
+                                remote_state.as_ref(),
+                                parse_remote_dns_server(&rdns_server_raw),
+                            ) {
+                                let outbound_key = if rdns_outbound_raw.is_empty() {
+                                    "__default__"
+                                } else {
+                                    rdns_outbound_raw.as_str()
+                                };
+                                let cache_key = format!(
+                                    "{}|{}|{}",
+                                    q.name.to_ascii_lowercase(),
+                                    dns_server,
+                                    outbound_key
+                                );
+                                if let Some(mut cached) =
+                                    remote_cache.get(&cache_key, Instant::now())
+                                {
+                                    if cached.len() >= 2 && req_slice.len() >= 2 {
+                                        cached[0] = req_slice[0];
+                                        cached[1] = req_slice[1];
                                     }
-                                });
-                                continue;
+                                    let _ = sock.send_to(&cached, peer).await;
+                                    continue;
+                                }
+                                if let Some(node) = st.resolve_outbound_node(outbound_key) {
+                                    let req = req_slice.to_vec();
+                                    let sock_clone = Arc::clone(&sock);
+                                    let cache_clone = Arc::clone(&remote_cache);
+                                    let upstreams_fb = Arc::clone(&current_upstreams);
+                                    let health_fb = Arc::clone(&health);
+                                    let pref = st.get_ip_preference();
+                                    tokio::spawn(async move {
+                                        if let Some(resp) = forward_dns_query_via_proxy(
+                                            &req,
+                                            dns_server,
+                                            &node,
+                                            pref,
+                                            REMOTE_DNS_TIMEOUT,
+                                        )
+                                        .await
+                                        {
+                                            cache_clone.insert(
+                                                cache_key,
+                                                resp.clone(),
+                                                Instant::now(),
+                                            );
+                                            let _ = sock_clone.send_to(&resp, peer).await;
+                                        } else if let Some(resp) = forward_dns_query_with_health(
+                                            &req,
+                                            &upstreams_fb,
+                                            DNS_UPSTREAM_TIMEOUT,
+                                            Some(&health_fb),
+                                        )
+                                        .await
+                                        {
+                                            let _ = sock_clone.send_to(&resp, peer).await;
+                                        }
+                                    });
+                                    continue;
+                                }
                             }
                         }
                     }

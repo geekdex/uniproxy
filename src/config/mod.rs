@@ -5,9 +5,10 @@ pub use model::{
     format_local_timestamp, is_supported_ss_method, normalize_outbound_group,
     normalize_subscription, parse_daily_hm, parse_reality_pqv, parse_reality_pubkey,
     parse_reality_short_id, parse_ss_plugin_opts, parse_uuid, parse_vless_encryption_param,
-    parse_ws_early_data, sb_outbound_to_node, validate_and_normalize_ip_redirects, DomainGroup,
-    IpGroup, IpPreference, IpRedirectRule, LoadedConfig, OutboundGroup, ProxyNode, SavedState,
-    SbOutbound, Subscription, SubscriptionUserInfo, MIN_URLTEST_INTERVAL_SECS,
+    parse_ws_early_data, sb_outbound_to_node, validate_and_normalize_ip_redirects,
+    validate_and_normalize_tproxy_whitelist, DomainGroup, IpGroup, IpPreference, IpRedirectRule,
+    LoadedConfig, OutboundGroup, ProxyNode, SavedState, SbOutbound, SourceIpAllowlist,
+    Subscription, SubscriptionUserInfo, MIN_URLTEST_INTERVAL_SECS,
 };
 #[cfg(test)]
 pub use store::load_singbox_config;

@@ -209,6 +209,11 @@ pub struct AppState {
     pub rules: Arc<DomainRules>,
     pub ip_rules: Arc<IpRules>,
     pub ip_redirects: RwLock<Vec<crate::config::IpRedirectRule>>,
+    pub block_ipv6_dns: AtomicBool,
+    pub tproxy_whitelist_enabled: AtomicBool,
+    pub tproxy_whitelist: RwLock<Vec<String>>,
+    pub tproxy_whitelist_allowlist: RwLock<Arc<crate::config::SourceIpAllowlist>>,
+    pub tproxy_apply_status: RwLock<crate::sys::TproxyApplyStatus>,
     pub active_conns: AtomicU64,
     pub total_conns: AtomicU64,
     pub failed_conns: AtomicU64,
@@ -320,6 +325,13 @@ impl AppState {
             rules,
             ip_rules: Arc::new(IpRules::new(Vec::new())),
             ip_redirects: RwLock::new(Vec::new()),
+            block_ipv6_dns: AtomicBool::new(true),
+            tproxy_whitelist_enabled: AtomicBool::new(false),
+            tproxy_whitelist: RwLock::new(Vec::new()),
+            tproxy_whitelist_allowlist: RwLock::new(Arc::new(
+                crate::config::SourceIpAllowlist::default(),
+            )),
+            tproxy_apply_status: RwLock::new(crate::sys::TproxyApplyStatus::default()),
             active_conns: AtomicU64::new(0),
             total_conns: AtomicU64::new(0),
             failed_conns: AtomicU64::new(0),
@@ -353,6 +365,59 @@ impl AppState {
 
     pub fn set_ip_redirects(&self, rules: Vec<crate::config::IpRedirectRule>) {
         *self.ip_redirects.write().unwrap() = rules;
+    }
+
+    pub fn with_tproxy_policy(
+        self,
+        block_ipv6_dns: bool,
+        whitelist_enabled: bool,
+        whitelist_ips: Vec<String>,
+    ) -> Self {
+        self.set_tproxy_policy(block_ipv6_dns, whitelist_enabled, whitelist_ips);
+        self
+    }
+
+    pub fn get_tproxy_policy(&self) -> crate::sys::TproxyPolicy {
+        crate::sys::TproxyPolicy {
+            block_ipv6_dns: self.block_ipv6_dns.load(Ordering::Relaxed),
+            whitelist_enabled: self.tproxy_whitelist_enabled.load(Ordering::Relaxed),
+            whitelist_ips: self.tproxy_whitelist.read().unwrap().clone(),
+        }
+    }
+
+    pub fn set_tproxy_policy(
+        &self,
+        block_ipv6_dns: bool,
+        whitelist_enabled: bool,
+        whitelist_ips: Vec<String>,
+    ) {
+        let allow = Arc::new(crate::config::SourceIpAllowlist::from_entries(
+            &whitelist_ips,
+        ));
+        self.block_ipv6_dns.store(block_ipv6_dns, Ordering::Relaxed);
+        self.tproxy_whitelist_enabled
+            .store(whitelist_enabled, Ordering::Relaxed);
+        *self.tproxy_whitelist.write().unwrap() = whitelist_ips;
+        *self.tproxy_whitelist_allowlist.write().unwrap() = allow;
+    }
+
+    /// Returns `true` if `ip` is allowed to be intercepted by gateway Fake-IP DNS / TProxy.
+    pub fn is_dns_client_proxied(&self, ip: std::net::IpAddr) -> bool {
+        if !self.tproxy_whitelist_enabled.load(Ordering::Relaxed) {
+            return true;
+        }
+        match ip {
+            std::net::IpAddr::V4(v4) => self.tproxy_whitelist_allowlist.read().unwrap().matches(v4),
+            std::net::IpAddr::V6(_) => false,
+        }
+    }
+
+    pub fn get_tproxy_apply_status(&self) -> crate::sys::TproxyApplyStatus {
+        self.tproxy_apply_status.read().unwrap().clone()
+    }
+
+    pub fn set_tproxy_apply_status(&self, status: crate::sys::TproxyApplyStatus) {
+        *self.tproxy_apply_status.write().unwrap() = status;
     }
 
     pub fn with_mixed_listen_ip(mut self, ip: std::net::IpAddr) -> Self {
@@ -624,6 +689,9 @@ impl AppState {
                 dns_upstreams: self.dns_upstreams_cfg.read().unwrap().clone(),
                 dns_fallback_upstreams: self.dns_fallback_upstreams_cfg.read().unwrap().clone(),
                 ip_redirects: self.ip_redirects.read().unwrap().clone(),
+                block_ipv6_dns: self.block_ipv6_dns.load(Ordering::Relaxed),
+                tproxy_whitelist_enabled: self.tproxy_whitelist_enabled.load(Ordering::Relaxed),
+                tproxy_whitelist: self.tproxy_whitelist.read().unwrap().clone(),
             };
             if let Err(e) = save_state_atomic(path, &saved) {
                 eprintln!("[state] save {} failed: {}", path, e);
@@ -4790,5 +4858,47 @@ mod tests {
         let (keep_ovpn3, keep_wg3) = collect_referenced_tunnel_keys(&st);
         assert!(keep_ovpn3.contains(&crate::protocol::openvpn::ovpn_pool_key(&ovpn)));
         assert!(keep_wg3.contains(&crate::protocol::wireguard::wg_pool_key(&wg)));
+    }
+
+    #[test]
+    fn test_is_dns_client_proxied_whitelist_modes() {
+        let pool = Arc::new(FakeIpPool::new(
+            std::net::Ipv4Addr::new(198, 19, 240, 0),
+            4096,
+        ));
+        let rules = Arc::new(DomainRules::new(Vec::new()));
+        let st = AppState::new(
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            None,
+            String::new(),
+            pool,
+            rules,
+            "br-lan".into(),
+            15353,
+            12345,
+            2334,
+            None,
+        );
+
+        let ip_a: std::net::IpAddr = "198.51.100.10".parse().unwrap();
+        let ip_b: std::net::IpAddr = "198.51.100.20".parse().unwrap();
+        let ip_v6: std::net::IpAddr = "2001:db8::1".parse().unwrap();
+
+        // Whitelist disabled: all clients proxied
+        assert!(st.is_dns_client_proxied(ip_a));
+        assert!(st.is_dns_client_proxied(ip_b));
+
+        // Whitelist enabled & empty: no client proxied (safe default)
+        st.set_tproxy_policy(true, true, Vec::new());
+        assert!(!st.is_dns_client_proxied(ip_a));
+        assert!(!st.is_dns_client_proxied(ip_b));
+
+        // Whitelist enabled with single IP: only matching IPv4 proxied
+        st.set_tproxy_policy(true, true, vec!["198.51.100.10".into()]);
+        assert!(st.is_dns_client_proxied(ip_a));
+        assert!(!st.is_dns_client_proxied(ip_b));
+        assert!(!st.is_dns_client_proxied(ip_v6));
     }
 }

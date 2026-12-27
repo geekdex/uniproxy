@@ -1,5 +1,6 @@
 let IP_GROUPS_DIRTY = false;
 let IP_REDIRECTS_DIRTY = false;
+let TP_POLICY_DIRTY = false;
 let IG_VIEW_MODE = getViewMode('uniproxy_ig_view');
 let IG_PAGE = 1;
 let IG_PAGE_SIZE = getPageSize('uniproxy_ig_page_size', 20);
@@ -814,8 +815,171 @@ async function saveIpRedirects() {
   } catch (e) { toast(e.message, 'err'); }
 }
 
+function updateTpPolicyDirtyUI() {
+  const w = document.getElementById('tp-dirty-warn');
+  if (w) w.style.display = TP_POLICY_DIRTY ? '' : 'none';
+}
+
+function markTproxyPolicyDirty() {
+  TP_POLICY_DIRTY = true;
+  updateTpPolicyDirtyUI();
+}
+
+function onTproxyWhitelistToggle() {
+  const cb = document.getElementById('tp-wl-enabled');
+  const wrap = document.getElementById('tp-wl-wrap');
+  if (wrap) wrap.style.display = cb && cb.checked ? '' : 'none';
+  markTproxyPolicyDirty();
+}
+
+function renderTproxyPolicy(s) {
+  const badge = document.getElementById('tp-policy-badge');
+  const blockCb = document.getElementById('tp-block-ipv6-dns');
+  const wlCb = document.getElementById('tp-wl-enabled');
+  const wlWrap = document.getElementById('tp-wl-wrap');
+  const wlIps = document.getElementById('tp-wl-ips');
+  const warnBox = document.getElementById('tp-status-warn');
+
+  const blockV6 = s.block_ipv6_dns !== false;
+  const wlEnabled = Boolean(s.tproxy_whitelist_enabled);
+  const ips = Array.isArray(s.tproxy_whitelist) ? s.tproxy_whitelist : [];
+  const isGateway = s.is_gateway_mode !== false;
+  if (blockCb) blockCb.checked = blockV6;
+  if (wlCb) {
+    wlCb.checked = isGateway && wlEnabled;
+    wlCb.disabled = !isGateway;
+  }
+  if (wlWrap) wlWrap.style.display = isGateway && wlEnabled ? '' : 'none';
+  if (wlIps) {
+    wlIps.value = ips.join('\n');
+    wlIps.disabled = !isGateway;
+  }
+  const scanBtn = document.getElementById('btn-scan-lan');
+  if (scanBtn) scanBtn.disabled = !isGateway;
+  if (badge) {
+    if (!isGateway) {
+      badge.textContent = '本机 OUTPUT 模式';
+    } else if (wlEnabled) {
+      badge.textContent = `白名单 (${ips.length})`;
+    } else {
+      badge.textContent = '默认全屋';
+    }
+  }
+  const st = s.tproxy_apply_status;
+  if (warnBox) {
+    if (!isGateway && wlEnabled) {
+      warnBox.textContent = '⚠️ 当前为本机 OUTPUT 模式，设备白名单仅在网关透明代理模式生效，已自动忽略。';
+      warnBox.style.display = '';
+    } else if (s.tproxy_enabled && st && st.warning) {
+      warnBox.textContent = '⚠️ ' + st.warning;
+      warnBox.style.display = '';
+    } else {
+      warnBox.style.display = 'none';
+    }
+  }
+  updateTpPolicyDirtyUI();
+}
+
+async function probeFirewallCaps() {
+  const box = document.getElementById('tp-caps-info');
+  if (!box) return;
+  box.style.display = '';
+  box.textContent = '正在按需检测防火墙命令与内核模块（使用未挂载临时链，不影响网络）...';
+  try {
+    const res = await api('/api/tproxy-policy?probe=1');
+    const c = (res && res.capabilities) || {};
+    const fmt = v => (v === true ? '✅ 支持' : v === false ? '❌ 缺失' : '—');
+    const parts = [
+      `模式：${res && res.is_gateway_mode ? '网关 PREROUTING' : '本机 OUTPUT'}`,
+      `iptables：${fmt(c.has_iptables)}`,
+      `ip6tables：${fmt(c.has_ip6tables)}`,
+      `nft：${fmt(c.has_nft)}`,
+    ];
+    if (c.has_ip6tables) {
+      parts.push(`IPv6 UDP REJECT：${fmt(c.ip6_reject_supported)}`);
+      parts.push(`IPv6 TCP tcp-reset：${fmt(c.ip6_tcp_reset_supported)}`);
+      parts.push(`IPv6 MAC 匹配：${fmt(c.ip6_mac_match_supported)}`);
+    } else {
+      parts.push('提示：当前宿主缺少 ip6tables，网关模式 IPv6 DNS 拦截将自动降级并提示');
+    }
+    box.textContent = parts.join(' · ');
+  } catch (e) {
+    box.textContent = '检测失败：' + e.message;
+  }
+}
+
+function parseWhitelistTextarea() {
+  const el = document.getElementById('tp-wl-ips');
+  if (!el) return [];
+  return el.value
+    .split(/[\n,;]+/)
+    .map(x => x.trim())
+    .filter(Boolean);
+}
+
+function addLanClientToWhitelist(ip) {
+  const el = document.getElementById('tp-wl-ips');
+  if (!el || !ip) return;
+  const list = parseWhitelistTextarea();
+  if (!list.includes(ip)) {
+    list.push(ip);
+    el.value = list.join('\n');
+    const cb = document.getElementById('tp-wl-enabled');
+    const wrap = document.getElementById('tp-wl-wrap');
+    if (cb && !cb.checked) cb.checked = true;
+    if (wrap) wrap.style.display = '';
+    markTproxyPolicyDirty();
+  }
+}
+
+async function loadLanClientsForWhitelist() {
+  const box = document.getElementById('tp-lan-clients');
+  if (!box) return;
+  box.innerHTML = '<span class="muted">正在扫描 ARP 在线设备...</span>';
+  try {
+    const res = await api('/api/tproxy-policy');
+    const clients = res && Array.isArray(res.lan_clients) ? res.lan_clients : [];
+    if (!clients.length) {
+      box.innerHTML = '<span class="muted">未在 ARP 表中检测到在线 IPv4 设备。</span>';
+      return;
+    }
+    const wrap = document.getElementById('tp-wl-wrap');
+    if (wrap) wrap.style.display = '';
+    box.innerHTML = '<span class="muted">点击添加在线设备：</span> ' + clients.map(c =>
+      `<button type="button" class="sec sm" style="margin:2px 4px 2px 0;" onclick="addLanClientToWhitelist('${esc(c.ip)}')" title="MAC: ${esc(c.mac)}">+ ${esc(c.ip)}</button>`
+    ).join('');
+  } catch (e) {
+    box.innerHTML = `<span class="muted" style="color:var(--err-text,#dc2626);">扫描失败：${esc(e.message)}</span>`;
+  }
+}
+
+async function saveTproxyPolicy() {
+  const blockCb = document.getElementById('tp-block-ipv6-dns');
+  const wlCb = document.getElementById('tp-wl-enabled');
+  try {
+    const res = await api('/api/tproxy-policy', {
+      method: 'POST',
+      body: JSON.stringify({
+        block_ipv6_dns: Boolean(blockCb && blockCb.checked),
+        tproxy_whitelist_enabled: Boolean(wlCb && wlCb.checked),
+        tproxy_whitelist: parseWhitelistTextarea()
+      })
+    });
+    if (res) {
+      STATE.block_ipv6_dns = res.block_ipv6_dns;
+      STATE.tproxy_whitelist_enabled = res.tproxy_whitelist_enabled;
+      STATE.tproxy_whitelist = res.tproxy_whitelist || [];
+      STATE.tproxy_apply_status = res.tproxy_apply_status || {};
+    }
+    TP_POLICY_DIRTY = false;
+    toast('透明代理策略已保存' + (STATE.tproxy_enabled ? '并刷新防火墙规则' : ''));
+    renderTproxyPolicy(STATE);
+    refreshStatus();
+  } catch (e) { toast(e.message, 'err'); }
+}
+
 window.addEventListener('beforeunload', e => {
-  if (IP_GROUPS_DIRTY || IP_REDIRECTS_DIRTY) {
+  if (IP_GROUPS_DIRTY || IP_REDIRECTS_DIRTY || TP_POLICY_DIRTY) {
     e.preventDefault();
     e.returnValue = '';
   }
@@ -832,7 +996,11 @@ bootPage(
     if (!IP_REDIRECTS_DIRTY && !isInteractingInside(irBox)) {
       renderIpRedirects(s);
     }
+    const tpBox = document.getElementById('tp-wl-wrap');
+    if (!TP_POLICY_DIRTY && !isInteractingInside(tpBox)) {
+      renderTproxyPolicy(s);
+    }
   },
-  () => !IP_GROUPS_DIRTY && !IP_REDIRECTS_DIRTY
+  () => !IP_GROUPS_DIRTY && !IP_REDIRECTS_DIRTY && !TP_POLICY_DIRTY
 );
 validateIpDiagnosticInputs();
