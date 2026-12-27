@@ -876,6 +876,11 @@ pub struct DomainGroup {
     pub fallback: String,
     #[serde(default = "default_supported")]
     pub enabled: bool,
+    /// When `outbound == "__direct__"` and `remote_dns == true`, resolve `A` via
+    /// DNS-over-TCP (`1.1.1.1:53`) through the active default proxy node and return
+    /// the real IP directly instead of Fake-IP (avoids GFW DNS poisoning on direct CDN hosts).
+    #[serde(default)]
+    pub remote_dns: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1783,6 +1788,13 @@ mod tests {
         let dg: DomainGroup = serde_json::from_str(dg_json).expect("domain group json");
         assert_eq!(dg.fallback, "default");
         assert!(dg.enabled);
+        assert!(!dg.remote_dns);
+
+        let dg_rdns_json =
+            r#"{"name":"CDN","outbound":"__direct__","domains":["example.com"],"remote_dns":true}"#;
+        let dg_rdns: DomainGroup =
+            serde_json::from_str(dg_rdns_json).expect("domain group remote_dns json");
+        assert!(dg_rdns.remote_dns);
 
         let dg_direct_json = r#"{"name":"AI","outbound":"__default__","domains":["example.com"],"fallback":"direct"}"#;
         let dg_direct: DomainGroup =

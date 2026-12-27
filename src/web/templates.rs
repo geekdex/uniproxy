@@ -550,7 +550,7 @@ mod tests {
         assert!(dg_js.contains("\"copilot.microsoft.com\""));
         assert!(dg_js.contains("\"bing\""));
         assert!(dg_js.contains("\"bing.com\""));
-        assert!(dg_js.contains("\"dev\", \"app\", \"wiki\""));
+        assert!(dg_js.contains("\"dev\", \"app\", \"wiki\", \"io\""));
 
         let dg_html = render_page("/domain-groups").expect("domain-groups page");
         assert!(dg_html.contains("<option value=\"default\" selected>"));

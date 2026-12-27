@@ -17,9 +17,85 @@ const QTYPE_HTTPS: u16 = 65;
 const QCLASS_IN: u16 = 1;
 const DNS_PACKET_BUF_SIZE: usize = 4096;
 const DNS_UPSTREAM_TIMEOUT: Duration = Duration::from_millis(1500);
+const REMOTE_DNS_TIMEOUT: Duration = Duration::from_secs(4);
+const REMOTE_DNS_CACHE_MAX: usize = 512;
+const REMOTE_DNS_CACHE_TTL: Duration = Duration::from_secs(120);
 const UNHEALTHY_FAILURE_THRESHOLD: u32 = 2;
 const UNHEALTHY_COOLDOWN: Duration = Duration::from_secs(30);
 const RESOLV_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
+
+#[derive(Default)]
+struct RemoteDnsCache {
+    entries: Mutex<HashMap<String, (Vec<u8>, Instant)>>,
+}
+
+impl RemoteDnsCache {
+    fn get(&self, key: &str, now: Instant) -> Option<Vec<u8>> {
+        let map = self.entries.lock().unwrap();
+        let (resp, exp) = map.get(key)?;
+        if now < *exp {
+            Some(resp.clone())
+        } else {
+            None
+        }
+    }
+
+    fn insert(&self, key: String, resp: Vec<u8>, now: Instant) {
+        let mut map = self.entries.lock().unwrap();
+        if map.len() >= REMOTE_DNS_CACHE_MAX {
+            map.retain(|_, (_, exp)| now < *exp);
+            if map.len() >= REMOTE_DNS_CACHE_MAX {
+                map.clear();
+            }
+        }
+        map.insert(key, (resp, now + REMOTE_DNS_CACHE_TTL));
+    }
+}
+
+/// Forward a raw DNS query over TCP (`1.1.1.1:53`) inside the encrypted default proxy tunnel.
+async fn forward_dns_query_via_proxy(
+    req: &[u8],
+    node: &crate::config::ProxyNode,
+    pref: crate::config::IpPreference,
+    timeout: Duration,
+) -> Option<Vec<u8>> {
+    if req.len() > u16::MAX as usize {
+        return None;
+    }
+    let deadline = tokio::time::Instant::now() + timeout;
+    let target =
+        crate::protocol::TargetAddr::Ip(std::net::IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 53);
+    let mut stream = tokio::time::timeout_at(
+        deadline,
+        crate::protocol::ProxyStream::connect_with_pref(node, &target, pref),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    let len_prefix = (req.len() as u16).to_be_bytes();
+    tokio::time::timeout_at(deadline, async {
+        stream.write_all(&len_prefix).await?;
+        stream.write_all(req).await
+    })
+    .await
+    .ok()?
+    .ok()?;
+    let mut resp_len_buf = [0u8; 2];
+    tokio::time::timeout_at(deadline, stream.read_exact(&mut resp_len_buf))
+        .await
+        .ok()?
+        .ok()?;
+    let resp_len = u16::from_be_bytes(resp_len_buf) as usize;
+    if !(12..=DNS_PACKET_BUF_SIZE).contains(&resp_len) {
+        return None;
+    }
+    let mut resp = vec![0u8; resp_len];
+    tokio::time::timeout_at(deadline, stream.read_exact(&mut resp))
+        .await
+        .ok()?
+        .ok()?;
+    Some(resp)
+}
 
 /// Shared runtime snapshot of the currently active DNS upstreams for status/topology APIs.
 #[derive(Debug, Clone)]
@@ -405,10 +481,12 @@ pub async fn run_dns_server(
     pool: Arc<FakeIpPool>,
     rules: Arc<DomainRules>,
     local_host_mode: bool,
+    remote_state: Option<Arc<crate::proxy::AppState>>,
 ) -> std::io::Result<()> {
     let listen_addr = sock.local_addr()?;
     let sock = Arc::new(sock);
     let health = Arc::new(UpstreamHealth::default());
+    let remote_cache = Arc::new(RemoteDnsCache::default());
     let mut current_resolved = cfg.initial.clone();
     let mut current_upstreams: Arc<[SocketAddr]> = Arc::from(current_resolved.upstreams.as_slice());
     eprintln!(
@@ -460,6 +538,57 @@ pub async fn run_dns_server(
                     let resp = build_nodata_response(req_slice, &q);
                     let _ = sock.send_to(&resp, peer).await;
                     continue;
+                }
+            }
+            if q.qclass == QCLASS_IN && rules.is_remote_dns_direct(&q.name) {
+                if matches!(q.qtype, QTYPE_AAAA | QTYPE_SVCB | QTYPE_HTTPS) {
+                    let resp = build_nodata_response(req_slice, &q);
+                    let _ = sock.send_to(&resp, peer).await;
+                    continue;
+                }
+                if q.qtype == QTYPE_A {
+                    if let Some(st) = remote_state.as_ref() {
+                        let cache_key = q.name.to_ascii_lowercase();
+                        if let Some(mut cached) = remote_cache.get(&cache_key, Instant::now()) {
+                            if cached.len() >= 2 && req_slice.len() >= 2 {
+                                cached[0] = req_slice[0];
+                                cached[1] = req_slice[1];
+                            }
+                            let _ = sock.send_to(&cached, peer).await;
+                            continue;
+                        }
+                        if let Some(node) = st.current_default_node() {
+                            let req = req_slice.to_vec();
+                            let sock_clone = Arc::clone(&sock);
+                            let cache_clone = Arc::clone(&remote_cache);
+                            let upstreams_fb = Arc::clone(&current_upstreams);
+                            let health_fb = Arc::clone(&health);
+                            let pref = st.get_ip_preference();
+                            tokio::spawn(async move {
+                                if let Some(resp) = forward_dns_query_via_proxy(
+                                    &req,
+                                    &node,
+                                    pref,
+                                    REMOTE_DNS_TIMEOUT,
+                                )
+                                .await
+                                {
+                                    cache_clone.insert(cache_key, resp.clone(), Instant::now());
+                                    let _ = sock_clone.send_to(&resp, peer).await;
+                                } else if let Some(resp) = forward_dns_query_with_health(
+                                    &req,
+                                    &upstreams_fb,
+                                    DNS_UPSTREAM_TIMEOUT,
+                                    Some(&health_fb),
+                                )
+                                .await
+                                {
+                                    let _ = sock_clone.send_to(&resp, peer).await;
+                                }
+                            });
+                            continue;
+                        }
+                    }
                 }
             }
         }
@@ -546,6 +675,7 @@ mod tests {
             domains: vec!["example.com".into()],
             fallback: "direct".into(),
             enabled: true,
+            remote_dns: false,
         }]));
         let initial = ResolvedDnsUpstreams {
             upstreams: vec![],
@@ -562,7 +692,7 @@ mod tests {
             loop_guard: Arc::new(DnsLoopGuard::new(dns_addr, HashSet::new())),
         };
         let srv = tokio::spawn(async move {
-            let _ = run_dns_server(sock, cfg, pool, rules, false).await;
+            let _ = run_dns_server(sock, cfg, pool, rules, false, None).await;
         });
 
         let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -632,6 +762,7 @@ mod tests {
             domains: vec!["direct.example".into()],
             fallback: "direct".into(),
             enabled: true,
+            remote_dns: false,
         }]));
         let initial = ResolvedDnsUpstreams {
             upstreams: vec![upstream_addr],
@@ -648,7 +779,7 @@ mod tests {
             loop_guard: Arc::new(DnsLoopGuard::new(dns_addr, HashSet::new())),
         };
         let srv = tokio::spawn(async move {
-            let _ = run_dns_server(sock, cfg, pool, rules, false).await;
+            let _ = run_dns_server(sock, cfg, pool, rules, false, None).await;
         });
 
         let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();

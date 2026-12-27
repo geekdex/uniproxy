@@ -1380,8 +1380,28 @@ pub fn enable_tproxy(
         return Err("写入 iptables 透明代理规则失败，已自动回滚".to_string());
     }
 
-    // Best-effort QUIC fallback for proxied IPv4 CIDRs + Fake-IP range
+    // Best-effort QUIC fallback for proxied IPv4 CIDRs + DNATed 443 targets + Fake-IP range
     if run_iptables(&["-N", "UNIPROXY_FWD"]) {
+        for r in dnat_rules {
+            if !r.enabled || r.port != 443 {
+                continue;
+            }
+            let src_cidr = format!("{}/32", r.source_ip);
+            let _ = run_iptables(&[
+                "-A",
+                "UNIPROXY_FWD",
+                "-p",
+                "udp",
+                "-d",
+                &src_cidr,
+                "--dport",
+                "443",
+                "-j",
+                "REJECT",
+                "--reject-with",
+                "icmp-port-unreachable",
+            ]);
+        }
         for r in v4_rules {
             if r.is_direct {
                 let _ = run_iptables(&[

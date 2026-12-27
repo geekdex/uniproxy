@@ -172,6 +172,12 @@
           <option value="direct">自动回退为直连（硬件高速出口）</option>
         </select>
       </div>
+      <div class="field" id="dg-edit-remote-dns-wrap" style="display:none;">
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:normal;">
+          <input type="checkbox" id="dg-edit-remote-dns">
+          <span>直连时经默认代理远程解析真实 DNS（防污染，返回真实 IP 不走 Fake-IP）</span>
+        </label>
+      </div>
       <div class="field">
         <div style="display:flex;justify-content:space-between;align-items:center;">
           <label>域名列表（每行一个二级域名，如 openai.com）</label>

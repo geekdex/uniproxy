@@ -211,6 +211,19 @@ impl DomainRules {
         }
     }
 
+    /// Used by DNS server: true only if the first matching enabled group is
+    /// direct (`__direct__`) and has explicit `remote_dns` opt-in enabled.
+    pub fn is_remote_dns_direct(&self, domain: &str) -> bool {
+        let d = domain.trim_end_matches('.').to_ascii_lowercase();
+        let guard = self.groups.read().unwrap();
+        for g in guard.iter() {
+            if g.enabled && matches_any(&d, &g.domains) {
+                return g.outbound == "__direct__" && g.remote_dns;
+            }
+        }
+        false
+    }
+
     pub fn get_groups(&self) -> Vec<DomainGroup> {
         self.groups.read().unwrap().clone()
     }
@@ -253,6 +266,7 @@ mod tests {
                 domains: vec!["cn".into(), "zte.home".into()],
                 fallback: "direct".into(),
                 enabled: true,
+                remote_dns: false,
             },
             DomainGroup {
                 name: "AI".into(),
@@ -260,6 +274,7 @@ mod tests {
                 domains: vec!["openai.com".into(), "claude.ai".into()],
                 fallback: "direct".into(),
                 enabled: true,
+                remote_dns: false,
             },
             DomainGroup {
                 name: "Google".into(),
@@ -267,6 +282,7 @@ mod tests {
                 domains: vec!["google.com".into()],
                 fallback: "direct".into(),
                 enabled: true,
+                remote_dns: false,
             },
         ]);
         assert_eq!(
@@ -312,6 +328,7 @@ mod tests {
                 domains: vec!["example.com".into(), "foo.org".into()],
                 fallback: "direct".into(),
                 enabled: true,
+                remote_dns: false,
             },
             DomainGroup {
                 name: "G2".into(),
@@ -319,6 +336,7 @@ mod tests {
                 domains: vec!["EXAMPLE.COM.".into(), "bar.net".into()],
                 fallback: "direct".into(),
                 enabled: true,
+                remote_dns: false,
             },
         ];
         let dups = find_duplicate_domains(&groups);
@@ -336,6 +354,7 @@ mod tests {
                 domains: vec!["corp.example.com".into()],
                 fallback: "direct".into(),
                 enabled: false,
+                remote_dns: false,
             },
             DomainGroup {
                 name: "Proxy".into(),
@@ -343,6 +362,7 @@ mod tests {
                 domains: vec!["example.com".into()],
                 fallback: "direct".into(),
                 enabled: true,
+                remote_dns: false,
             },
         ]);
         assert_eq!(rules.get_groups().len(), 2);
@@ -359,6 +379,7 @@ mod tests {
             domains: vec!["corp.example.com".into()],
             fallback: "direct".into(),
             enabled: false,
+            remote_dns: false,
         }]);
         assert_eq!(rules.match_group("git.corp.example.com"), None);
         assert!(!rules.is_proxy("git.corp.example.com"));
@@ -373,6 +394,7 @@ mod tests {
                 domains: vec!["example.com".into()],
                 fallback: "".into(),
                 enabled: true,
+                remote_dns: false,
             },
             DomainGroup {
                 name: "ExplicitDirect".into(),
@@ -380,10 +402,46 @@ mod tests {
                 domains: vec!["example.org".into()],
                 fallback: "direct".into(),
                 enabled: true,
+                remote_dns: false,
             },
         ]);
         let groups = rules.get_groups();
         assert_eq!(groups[0].fallback, "default");
         assert_eq!(groups[1].fallback, "direct");
+    }
+
+    #[test]
+    fn test_is_remote_dns_direct() {
+        let rules = DomainRules::new(vec![
+            DomainGroup {
+                name: "DirectRemote".into(),
+                outbound: "__direct__".into(),
+                domains: vec!["example.com".into()],
+                fallback: "direct".into(),
+                enabled: true,
+                remote_dns: true,
+            },
+            DomainGroup {
+                name: "DirectLocal".into(),
+                outbound: "__direct__".into(),
+                domains: vec!["local.example.org".into()],
+                fallback: "direct".into(),
+                enabled: true,
+                remote_dns: false,
+            },
+            DomainGroup {
+                name: "ProxyWithFlag".into(),
+                outbound: "__default__".into(),
+                domains: vec!["proxy.example.net".into()],
+                fallback: "default".into(),
+                enabled: true,
+                remote_dns: true,
+            },
+        ]);
+        assert!(rules.is_remote_dns_direct("sub.example.com"));
+        assert!(!rules.is_proxy("sub.example.com"));
+        assert!(!rules.is_remote_dns_direct("local.example.org"));
+        assert!(!rules.is_remote_dns_direct("proxy.example.net"));
+        assert!(!rules.is_remote_dns_direct("other.test"));
     }
 }

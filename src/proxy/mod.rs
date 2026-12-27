@@ -2719,6 +2719,7 @@ mod tests {
                 domains: vec!["baidu.com".into()],
                 fallback: "direct".into(),
                 enabled: true,
+                remote_dns: false,
             },
             DomainGroup {
                 name: "AI 服务".into(),
@@ -2726,6 +2727,7 @@ mod tests {
                 domains: vec!["openai.com".into()],
                 fallback: "direct".into(),
                 enabled: true,
+                remote_dns: false,
             },
         ]));
         let pool = Arc::new(FakeIpPool::new(Ipv4Addr::new(198, 19, 240, 0), 4096));
@@ -2773,6 +2775,7 @@ mod tests {
                 domains: vec!["openai.com".into(), "google.com".into()],
                 fallback: "direct".into(),
                 enabled: true,
+                remote_dns: false,
             },
             DomainGroup {
                 name: "组B".into(),
@@ -2780,6 +2783,7 @@ mod tests {
                 domains: vec![".OpenAI.com.".into(), "github.com".into()],
                 fallback: "direct".into(),
                 enabled: true,
+                remote_dns: false,
             },
         ]);
         assert_eq!(dups.len(), 1);
@@ -2829,6 +2833,7 @@ mod tests {
                 domains: vec!["openai.com".into()],
                 fallback: "direct".into(),
                 enabled: true,
+                remote_dns: false,
             },
             DomainGroup {
                 name: "DynGroupBind".into(),
@@ -2836,6 +2841,7 @@ mod tests {
                 domains: vec!["youtube.com".into()],
                 fallback: "direct".into(),
                 enabled: true,
+                remote_dns: false,
             },
             DomainGroup {
                 name: "StaticGroupBind".into(),
@@ -2843,6 +2849,7 @@ mod tests {
                 domains: vec!["google.com".into()],
                 fallback: "direct".into(),
                 enabled: true,
+                remote_dns: false,
             },
         ]));
         let pool = Arc::new(FakeIpPool::new(Ipv4Addr::new(198, 19, 240, 0), 4096));
@@ -2939,6 +2946,7 @@ mod tests {
                 domains: vec!["openai.com".into()],
                 fallback: "default".into(),
                 enabled: true,
+                remote_dns: false,
             },
             DomainGroup {
                 name: "FallbackDirect".into(),
@@ -2946,6 +2954,7 @@ mod tests {
                 domains: vec!["google.com".into()],
                 fallback: "direct".into(),
                 enabled: true,
+                remote_dns: false,
             },
         ]));
         let pool = Arc::new(FakeIpPool::new(Ipv4Addr::new(198, 19, 240, 0), 4096));
@@ -3118,6 +3127,7 @@ mod tests {
                 domains: vec!["openai.com".into()],
                 fallback: "direct".into(),
                 enabled: true,
+                remote_dns: false,
             },
             DomainGroup {
                 name: "StaticSubGroup".into(),
@@ -3125,6 +3135,7 @@ mod tests {
                 domains: vec!["google.com".into()],
                 fallback: "direct".into(),
                 enabled: true,
+                remote_dns: false,
             },
         ]));
         let pool = Arc::new(FakeIpPool::new(Ipv4Addr::new(198, 19, 240, 0), 4096));
@@ -3259,6 +3270,7 @@ mod tests {
             domains: vec!["example.com".into()],
             fallback: "direct".into(),
             enabled: true,
+            remote_dns: false,
         }]));
         let pool = Arc::new(FakeIpPool::new(Ipv4Addr::new(198, 19, 240, 0), 4096));
         let st = AppState::new(
@@ -3463,6 +3475,7 @@ mod tests {
                 domains: vec!["public.corp.example.com".into()],
                 fallback: "direct".into(),
                 enabled: true,
+                remote_dns: false,
             },
             DomainGroup {
                 name: "办公内网".into(),
@@ -3470,6 +3483,7 @@ mod tests {
                 domains: vec!["corp.example.com".into()],
                 fallback: "direct".into(),
                 enabled: true,
+                remote_dns: false,
             },
             DomainGroup {
                 name: "日常代理".into(),
@@ -3477,6 +3491,7 @@ mod tests {
                 domains: vec!["google.com".into()],
                 fallback: "direct".into(),
                 enabled: true,
+                remote_dns: false,
             },
         ]));
         let pool = Arc::new(FakeIpPool::new(Ipv4Addr::new(198, 19, 240, 0), 4096));
@@ -3778,6 +3793,7 @@ mod tests {
             domains: vec!["corp.example.com".to_string()],
             enabled: false,
             fallback: "direct".to_string(),
+            remote_dns: false,
         };
 
         let pool = Arc::new(FakeIpPool::new(Ipv4Addr::new(198, 19, 240, 0), 4096));
@@ -4053,6 +4069,7 @@ mod tests {
             ],
             fallback: "direct".into(),
             enabled: true,
+            remote_dns: false,
         }]));
         let st = AppState::new(
             vec![dummy_node("US-1")],
@@ -4662,6 +4679,7 @@ mod tests {
             domains: vec!["intranet.example.com".to_string()],
             fallback: "direct".to_string(),
             enabled: false,
+            remote_dns: false,
         }]));
         let pool = Arc::new(FakeIpPool::new(Ipv4Addr::new(198, 19, 240, 0), 4096));
         let st = AppState::new(
@@ -4706,6 +4724,7 @@ mod tests {
             domains: vec!["intranet.example.com".to_string()],
             fallback: "direct".to_string(),
             enabled: true,
+            remote_dns: false,
         }]);
         let (keep_ovpn2, keep_wg2) = collect_referenced_tunnel_keys(&st);
         assert!(keep_ovpn2.contains(&crate::protocol::openvpn::ovpn_pool_key(&ovpn)));

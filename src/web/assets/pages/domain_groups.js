@@ -51,7 +51,6 @@ const DOMAIN_PRESETS = {
   play_cn_direct: {
     name: "Google Play 国内下载直连",
     outbound: "__direct__",
-    fallback: "direct",
     domains: ["dl.google.com", "gvt1.com", "xn--ngstr-lra8j.com"],
   },
   antigravity: {
@@ -861,10 +860,15 @@ function updateDgEditCount() {
     .filter(Boolean);
   document.getElementById("dg-edit-cnt").textContent = `${lines.length} 个域名`;
 }
+function syncDgRemoteDnsVisibility() {
+  const ob = document.getElementById("dg-edit-outbound")?.value || "";
+  const wrap = document.getElementById("dg-edit-remote-dns-wrap");
+  if (wrap) wrap.style.display = ob === "__direct__" ? "block" : "none";
+}
 function openDgModal(idx) {
   const isNew = idx == null || idx < 0;
   const g = isNew
-    ? { name: "", outbound: "__default__", domains: [], fallback: "default" }
+    ? { name: "", outbound: "__default__", domains: [], fallback: "default", remote_dns: false }
     : STATE.groups[idx];
   document.getElementById("modal-dg-title").textContent = isNew
     ? "新建域名分组"
@@ -874,6 +878,10 @@ function openDgModal(idx) {
   const sel = document.getElementById("dg-edit-outbound");
   sel.innerHTML = buildOutboundOptions(g.outbound || "__default__");
   sel.value = g.outbound || "__default__";
+  sel.onchange = syncDgRemoteDnsVisibility;
+  const rdns = document.getElementById("dg-edit-remote-dns");
+  if (rdns) rdns.checked = !!g.remote_dns;
+  syncDgRemoteDnsVisibility();
   document.getElementById("dg-edit-fallback").value =
     g.fallback === "direct" ? "direct" : "default";
   document.getElementById("dg-edit-domains").value = (g.domains || []).join(
@@ -887,6 +895,9 @@ function saveDgModal() {
   const name = document.getElementById("dg-edit-name").value.trim();
   if (!name) return toast("请输入分组名称", "err");
   const outbound = document.getElementById("dg-edit-outbound").value;
+  const remote_dns =
+    outbound === "__direct__" &&
+    !!document.getElementById("dg-edit-remote-dns")?.checked;
   const fallback =
     document.getElementById("dg-edit-fallback").value === "direct"
       ? "direct"
@@ -898,11 +909,11 @@ function saveDgModal() {
     .filter(Boolean);
   STATE.groups = STATE.groups || [];
   if (idx < 0 || idx >= STATE.groups.length) {
-    STATE.groups.unshift({ name, outbound, domains, fallback, enabled: true });
+    STATE.groups.unshift({ name, outbound, domains, fallback, enabled: true, remote_dns });
     DG_PAGE = 1;
   } else {
     const enabled = STATE.groups[idx]?.enabled !== false;
-    STATE.groups[idx] = { name, outbound, domains, fallback, enabled };
+    STATE.groups[idx] = { name, outbound, domains, fallback, enabled, remote_dns };
   }
   DOMAIN_GROUPS_DIRTY = true;
   closeModal("modal-dg");
