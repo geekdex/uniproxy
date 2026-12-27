@@ -28,10 +28,8 @@ const DOMAIN_PRESETS = {
       "gstatic.com",
       "googleusercontent.com",
       "googlevideo.com",
-      "gvt1.com",
       "gvt2.com",
       "gvt3.com",
-      "xn--ngstr-lra8j.com",
       "recaptcha.net",
       "g.co",
       "goo.gl",
@@ -49,6 +47,12 @@ const DOMAIN_PRESETS = {
       "gle",
       "youtube",
     ],
+  },
+  play_cn_direct: {
+    name: "Google Play 国内下载直连",
+    outbound: "__direct__",
+    fallback: "direct",
+    domains: ["dl.google.com", "gvt1.com", "xn--ngstr-lra8j.com"],
   },
   antigravity: {
     name: "Antigravity",
@@ -243,7 +247,7 @@ const DOMAIN_PRESETS = {
   dev: {
     name: "开发者常用",
     outbound: "__default__",
-    domains: ["dev", "app", "wiki"],
+    domains: ["dev", "app", "wiki", "io"],
   },
 };
 
@@ -728,12 +732,7 @@ function renderDomainGroups(s) {
   document.getElementById("dg-count-badge").textContent = groups.length;
   updateDgDirtyUI();
   const dupWarn = document.getElementById("dup-domain-warn");
-  if (s.duplicate_domains && s.duplicate_domains.length) {
-    dupWarn.style.display = "flex";
-    dupWarn.textContent = `⚠️ 检测到 ${s.duplicate_domains.length} 个重复域名（如 ${s.duplicate_domains[0].domain}），将按序号从上到下的第一条规则生效。`;
-  } else {
-    dupWarn.style.display = "none";
-  }
+  renderDuplicateWarnBanner(dupWarn, "域名", "domain", s.duplicate_domains);
   const box = document.getElementById("dg-list");
   if (!groups.length) {
     box.className = "list-cards";
@@ -944,7 +943,7 @@ function addPreset(key) {
     name: p.name,
     outbound: p.outbound,
     domains: [...p.domains],
-    fallback: "default",
+    fallback: p.fallback || "default",
     enabled: true,
   });
   DG_PAGE = 1;

@@ -48,6 +48,27 @@ function fmtDur(s) {
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
+function renderDuplicateWarnBanner(el, label, key, items, maxShow = 10) {
+  if (!el) return;
+  if (!Array.isArray(items) || !items.length) {
+    el.style.display = 'none';
+    el.innerHTML = '';
+    return;
+  }
+  const shown = items.slice(0, maxShow);
+  const lines = shown.map((item) => {
+    const val = esc(item && item[key]);
+    const groups = Array.isArray(item && item.groups) && item.groups.length
+      ? item.groups.map(esc).join('、')
+      : '未知分组';
+    return `<div style="margin-top:2px;">• <strong>${val}</strong>：${groups}</div>`;
+  }).join('');
+  const more = items.length > maxShow
+    ? `<div style="margin-top:2px;opacity:.85;">… 其余 ${items.length - maxShow} 个已省略</div>`
+    : '';
+  el.style.display = 'flex';
+  el.innerHTML = `<div style="width:100%;line-height:1.5;"><div>⚠️ 检测到 ${items.length} 个重复${esc(label)}，将按序号从上到下的第一条规则生效：</div>${lines}${more}</div>`;
+}
 function subNameById(id) {
   const found = (STATE.subscriptions || []).find(x => x.id === id);
   return found ? found.name : id;

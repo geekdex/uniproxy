@@ -1,4 +1,5 @@
 let IP_GROUPS_DIRTY = false;
+let IP_REDIRECTS_DIRTY = false;
 let IG_VIEW_MODE = getViewMode('uniproxy_ig_view');
 let IG_PAGE = 1;
 let IG_PAGE_SIZE = getPageSize('uniproxy_ig_page_size', 20);
@@ -30,6 +31,13 @@ const IP_PRESETS = {
       '2a0a:f280::/29',
       '5.28.192.0/18',
       '91.108.0.0/16'
+    ]
+  },
+  google_overseas: {
+    name: 'Google 海外IP',
+    outbound: '__default__',
+    cidrs: [
+      '172.217.0.0/16'
     ]
   }
 };
@@ -488,12 +496,7 @@ function renderIpGroups(s) {
   document.getElementById('ig-count-badge').textContent = groups.length;
   updateIgDirtyUI();
   const dupWarn = document.getElementById('dup-cidr-warn');
-  if (s.duplicate_cidrs && s.duplicate_cidrs.length) {
-    dupWarn.style.display = 'flex';
-    dupWarn.textContent = `⚠️ 检测到 ${s.duplicate_cidrs.length} 个重复 CIDR（如 ${s.duplicate_cidrs[0].cidr}），将按序号从上到下的第一条规则生效。`;
-  } else {
-    dupWarn.style.display = 'none';
-  }
+  renderDuplicateWarnBanner(dupWarn, 'CIDR', 'cidr', s.duplicate_cidrs);
   const invWarn = document.getElementById('invalid-cidr-warn');
   const invalidList = collectInvalidCidrsFromGroups(groups);
   if (invWarn) {
@@ -726,8 +729,93 @@ async function saveIpGroups() {
   } catch (e) { toast(e.message, 'err'); }
 }
 
+function updateIrDirtyUI() {
+  const warn = document.getElementById('ir-dirty-warn');
+  const btn = document.getElementById('btn-save-ir');
+  if (warn) warn.style.display = IP_REDIRECTS_DIRTY ? 'flex' : 'none';
+  if (btn) btn.textContent = IP_REDIRECTS_DIRTY ? '💾 保存转发规则 *' : '💾 保存转发规则';
+}
+
+function renderIpRedirects(s) {
+  const badge = document.getElementById('ir-count-badge');
+  const box = document.getElementById('ir-list');
+  const rules = Array.isArray(s.ip_redirects) ? s.ip_redirects : [];
+  if (badge) badge.textContent = rules.length;
+  updateIrDirtyUI();
+  if (!box) return;
+  if (!rules.length) {
+    box.innerHTML = '<div class="muted">当前暂无显式 IP 转发规则（默认关闭，不影响任何流量）。</div>';
+    return;
+  }
+  box.innerHTML = `
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th style="width:52px;">启用</th>
+            <th>源 IPv4</th>
+            <th>目标 IPv4</th>
+            <th style="width:96px;">TCP 端口</th>
+            <th>备注</th>
+            <th style="width:72px;">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rules.map((r, i) => `
+            <tr>
+              <td><input type="checkbox" ${r.enabled !== false ? 'checked' : ''} onchange="updateIpRedirectField(${i}, 'enabled', this.checked)"></td>
+              <td><input type="text" value="${esc(r.source_ip)}" placeholder="198.51.100.10" oninput="updateIpRedirectField(${i}, 'source_ip', this.value)" style="min-width:130px;"></td>
+              <td><input type="text" value="${esc(r.target_ip)}" placeholder="198.51.100.11" oninput="updateIpRedirectField(${i}, 'target_ip', this.value)" style="min-width:130px;"></td>
+              <td><input type="number" min="1" max="65535" value="${esc(r.port || 443)}" oninput="updateIpRedirectField(${i}, 'port', Number(this.value) || 0)" style="width:84px;"></td>
+              <td><input type="text" value="${esc(r.note || '')}" placeholder="可选备注" maxlength="64" oninput="updateIpRedirectField(${i}, 'note', this.value)" style="min-width:120px;"></td>
+              <td><button class="sec sm" onclick="removeIpRedirectRow(${i})">删除</button></td>
+            </tr>
+          `).join('')}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+function addIpRedirectRow() {
+  STATE.ip_redirects = Array.isArray(STATE.ip_redirects) ? STATE.ip_redirects : [];
+  STATE.ip_redirects.push({ source_ip: '', target_ip: '', port: 443, enabled: true, note: '' });
+  IP_REDIRECTS_DIRTY = true;
+  renderIpRedirects(STATE);
+}
+
+function updateIpRedirectField(idx, field, val) {
+  if (!Array.isArray(STATE.ip_redirects) || !STATE.ip_redirects[idx]) return;
+  STATE.ip_redirects[idx][field] = val;
+  IP_REDIRECTS_DIRTY = true;
+  updateIrDirtyUI();
+}
+
+function removeIpRedirectRow(idx) {
+  if (!Array.isArray(STATE.ip_redirects) || !STATE.ip_redirects[idx]) return;
+  STATE.ip_redirects.splice(idx, 1);
+  IP_REDIRECTS_DIRTY = true;
+  renderIpRedirects(STATE);
+}
+
+async function saveIpRedirects() {
+  try {
+    const res = await api('/api/ip-redirects', {
+      method: 'POST',
+      body: JSON.stringify({ ip_redirects: STATE.ip_redirects || [] })
+    });
+    if (res && Array.isArray(res.ip_redirects)) {
+      STATE.ip_redirects = res.ip_redirects;
+    }
+    IP_REDIRECTS_DIRTY = false;
+    toast('IP 转发规则已保存并生效');
+    renderIpRedirects(STATE);
+    refreshStatus();
+  } catch (e) { toast(e.message, 'err'); }
+}
+
 window.addEventListener('beforeunload', e => {
-  if (IP_GROUPS_DIRTY) {
+  if (IP_GROUPS_DIRTY || IP_REDIRECTS_DIRTY) {
     e.preventDefault();
     e.returnValue = '';
   }
@@ -740,7 +828,11 @@ bootPage(
     if (!IP_GROUPS_DIRTY && !isInteractingInside(igBox) && !isInteractingInside(igPager)) {
       renderIpGroups(s);
     }
+    const irBox = document.getElementById('ir-list');
+    if (!IP_REDIRECTS_DIRTY && !isInteractingInside(irBox)) {
+      renderIpRedirects(s);
+    }
   },
-  () => !IP_GROUPS_DIRTY
+  () => !IP_GROUPS_DIRTY && !IP_REDIRECTS_DIRTY
 );
 validateIpDiagnosticInputs();

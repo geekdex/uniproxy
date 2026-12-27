@@ -208,6 +208,7 @@ pub struct AppState {
     pub pool: Arc<FakeIpPool>,
     pub rules: Arc<DomainRules>,
     pub ip_rules: Arc<IpRules>,
+    pub ip_redirects: RwLock<Vec<crate::config::IpRedirectRule>>,
     pub active_conns: AtomicU64,
     pub total_conns: AtomicU64,
     pub failed_conns: AtomicU64,
@@ -318,6 +319,7 @@ impl AppState {
             pool,
             rules,
             ip_rules: Arc::new(IpRules::new(Vec::new())),
+            ip_redirects: RwLock::new(Vec::new()),
             active_conns: AtomicU64::new(0),
             total_conns: AtomicU64::new(0),
             failed_conns: AtomicU64::new(0),
@@ -338,6 +340,19 @@ impl AppState {
         self.ip_rules = ip_rules;
         self.tcp_v6_port = tcp_v6_port;
         self
+    }
+
+    pub fn with_ip_redirects(self, rules: Vec<crate::config::IpRedirectRule>) -> Self {
+        *self.ip_redirects.write().unwrap() = rules;
+        self
+    }
+
+    pub fn get_ip_redirects(&self) -> Vec<crate::config::IpRedirectRule> {
+        self.ip_redirects.read().unwrap().clone()
+    }
+
+    pub fn set_ip_redirects(&self, rules: Vec<crate::config::IpRedirectRule>) {
+        *self.ip_redirects.write().unwrap() = rules;
     }
 
     pub fn with_mixed_listen_ip(mut self, ip: std::net::IpAddr) -> Self {
@@ -608,6 +623,7 @@ impl AppState {
                 mixed_enabled: self.mixed_enabled.load(Ordering::Relaxed),
                 dns_upstreams: self.dns_upstreams_cfg.read().unwrap().clone(),
                 dns_fallback_upstreams: self.dns_fallback_upstreams_cfg.read().unwrap().clone(),
+                ip_redirects: self.ip_redirects.read().unwrap().clone(),
             };
             if let Err(e) = save_state_atomic(path, &saved) {
                 eprintln!("[state] save {} failed: {}", path, e);

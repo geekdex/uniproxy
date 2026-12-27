@@ -793,6 +793,75 @@ pub struct SavedState {
     /// `Some([...])` completely replaces the built-in fallback list.
     #[serde(default)]
     pub dns_fallback_upstreams: Option<Vec<String>>,
+    /// Optional explicit IPv4 TCP DNAT redirect rules applied in gateway `UNIPROXY` chain.
+    /// Empty by default; never modified implicitly.
+    #[serde(default)]
+    pub ip_redirects: Vec<IpRedirectRule>,
+}
+
+fn default_ip_redirect_port() -> u16 {
+    443
+}
+
+/// Explicit IPv4 TCP port redirect (DNAT) rule managed by the user.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct IpRedirectRule {
+    pub source_ip: String,
+    pub target_ip: String,
+    #[serde(default = "default_ip_redirect_port")]
+    pub port: u16,
+    #[serde(default = "default_supported")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub note: String,
+}
+
+/// Validate and normalize explicit IPv4 TCP DNAT redirect rules.
+pub fn validate_and_normalize_ip_redirects(
+    rules: Vec<IpRedirectRule>,
+) -> Result<Vec<IpRedirectRule>, String> {
+    use std::collections::HashSet;
+    use std::net::Ipv4Addr;
+
+    let mut out = Vec::with_capacity(rules.len());
+    let mut seen: HashSet<(Ipv4Addr, u16)> = HashSet::new();
+
+    for (idx, r) in rules.into_iter().enumerate() {
+        let row = idx + 1;
+        let src_s = r.source_ip.trim();
+        let dst_s = r.target_ip.trim();
+        let src: Ipv4Addr = src_s
+            .parse()
+            .map_err(|_| format!("第 {} 条规则的源 IP 无效：{}", row, src_s))?;
+        let dst: Ipv4Addr = dst_s
+            .parse()
+            .map_err(|_| format!("第 {} 条规则的目标 IP 无效：{}", row, dst_s))?;
+        if src.is_unspecified() || src.is_multicast() || dst.is_unspecified() || dst.is_multicast()
+        {
+            return Err(format!("第 {} 条规则不能使用 0.0.0.0 或组播地址", row));
+        }
+        if src == dst {
+            return Err(format!("第 {} 条规则的源 IP 与目标 IP 不能相同", row));
+        }
+        if r.port == 0 {
+            return Err(format!("第 {} 条规则的端口必须在 1-65535 之间", row));
+        }
+        if !seen.insert((src, r.port)) {
+            return Err(format!(
+                "第 {} 条规则存在重复的源 IP 与端口：{}:{}",
+                row, src, r.port
+            ));
+        }
+        let note: String = r.note.trim().chars().take(64).collect();
+        out.push(IpRedirectRule {
+            source_ip: src.to_string(),
+            target_ip: dst.to_string(),
+            port: r.port,
+            enabled: r.enabled,
+            note,
+        });
+    }
+    Ok(out)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1729,5 +1798,93 @@ mod tests {
         let ig_direct: IpGroup =
             serde_json::from_str(ig_direct_json).expect("ip group direct json");
         assert_eq!(ig_direct.fallback, "direct");
+    }
+
+    #[test]
+    fn test_validate_and_normalize_ip_redirects() {
+        let valid = vec![IpRedirectRule {
+            source_ip: " 198.51.100.10 ".into(),
+            target_ip: " 198.51.100.11 ".into(),
+            port: 443,
+            enabled: true,
+            note: "  test fallback  ".into(),
+        }];
+        let out = validate_and_normalize_ip_redirects(valid).expect("valid redirects");
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].source_ip, "198.51.100.10");
+        assert_eq!(out[0].target_ip, "198.51.100.11");
+        assert_eq!(out[0].port, 443);
+        assert!(out[0].enabled);
+        assert_eq!(out[0].note, "test fallback");
+
+        // Self redirect rejected
+        assert!(validate_and_normalize_ip_redirects(vec![IpRedirectRule {
+            source_ip: "198.51.100.10".into(),
+            target_ip: "198.51.100.10".into(),
+            port: 443,
+            enabled: true,
+            note: String::new(),
+        }])
+        .is_err());
+
+        // Port 0 rejected
+        assert!(validate_and_normalize_ip_redirects(vec![IpRedirectRule {
+            source_ip: "198.51.100.10".into(),
+            target_ip: "198.51.100.11".into(),
+            port: 0,
+            enabled: true,
+            note: String::new(),
+        }])
+        .is_err());
+
+        // Unspecified IP rejected
+        assert!(validate_and_normalize_ip_redirects(vec![IpRedirectRule {
+            source_ip: "0.0.0.0".into(),
+            target_ip: "198.51.100.11".into(),
+            port: 443,
+            enabled: true,
+            note: String::new(),
+        }])
+        .is_err());
+
+        // Duplicate (source_ip, port) rejected
+        assert!(validate_and_normalize_ip_redirects(vec![
+            IpRedirectRule {
+                source_ip: "198.51.100.10".into(),
+                target_ip: "198.51.100.11".into(),
+                port: 443,
+                enabled: true,
+                note: String::new(),
+            },
+            IpRedirectRule {
+                source_ip: "198.51.100.10".into(),
+                target_ip: "198.51.100.12".into(),
+                port: 443,
+                enabled: false,
+                note: String::new(),
+            },
+        ])
+        .is_err());
+
+        // Backward compat: SavedState without ip_redirects deserializes to empty vec
+        let old_state = r#"{
+            "active_node_tag": "",
+            "nodes": [],
+            "groups": []
+        }"#;
+        let parsed: SavedState = serde_json::from_str(old_state).expect("old state json");
+        assert!(parsed.ip_redirects.is_empty());
+
+        // Note length capped to 64 chars
+        let long_note = "a".repeat(100);
+        let capped = validate_and_normalize_ip_redirects(vec![IpRedirectRule {
+            source_ip: "198.51.100.20".into(),
+            target_ip: "198.51.100.21".into(),
+            port: 8443,
+            enabled: true,
+            note: long_note,
+        }])
+        .expect("capped note");
+        assert_eq!(capped[0].note.chars().count(), 64);
     }
 }

@@ -214,15 +214,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         saved_mixed_enabled,
         saved_dns_upstreams,
         saved_dns_fallback_upstreams,
+        saved_ip_redirects,
     ) = if let Some(ref sp) = state_path {
         if let Some(st) = config::load_saved_state(sp) {
             eprintln!(
-                    "[state] restored {} nodes, {} outbound groups, {} subscriptions, {} domain groups, {} ip groups from {}",
+                    "[state] restored {} nodes, {} outbound groups, {} subscriptions, {} domain groups, {} ip groups, {} ip redirects from {}",
                     st.nodes.len(),
                     st.outbound_groups.len(),
                     st.subscriptions.len(),
                     st.groups.len(),
                     st.ip_groups.len(),
+                    st.ip_redirects.len(),
                     sp
                 );
             (
@@ -238,6 +240,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 st.mixed_enabled,
                 st.dns_upstreams,
                 st.dns_fallback_upstreams,
+                st.ip_redirects,
             )
         } else {
             (
@@ -253,6 +256,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 false,
                 Vec::new(),
                 None,
+                Vec::new(),
             )
         }
     } else {
@@ -269,6 +273,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             false,
             Vec::new(),
             None,
+            Vec::new(),
         )
     };
 
@@ -442,6 +447,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 state_path,
             )
             .with_ip_rules(ip_rules, tcp_v6_port)
+            .with_ip_redirects(saved_ip_redirects)
             .with_mixed_listen_ip(mixed_listen.ip())
             .with_max_active_conns(profile.max_active_conns)
             .with_urltest_concurrency(profile.urltest_concurrency)

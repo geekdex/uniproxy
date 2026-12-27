@@ -1265,6 +1265,7 @@ pub fn enable_tproxy(
     tcp_v6_port: Option<u16>,
     v4_rules: &[TproxyCidrRule],
     v6_rules: &[TproxyCidrRule],
+    dnat_rules: &[crate::config::IpRedirectRule],
 ) -> Result<(), String> {
     let Some(lan_if) = lan_if else {
         return enable_local_tproxy(dns_port, tcp_port, tcp_v6_port, v4_rules, v6_rules);
@@ -1291,6 +1292,35 @@ pub fn enable_tproxy(
         "--to-ports",
         &dns_p,
     ]);
+    if ok {
+        for r in dnat_rules {
+            if !r.enabled {
+                continue;
+            }
+            let src_cidr = format!("{}/32", r.source_ip);
+            let port_s = r.port.to_string();
+            let dst = format!("{}:{}", r.target_ip, r.port);
+            if !run_iptables(&[
+                "-t",
+                "nat",
+                "-A",
+                "UNIPROXY",
+                "-p",
+                "tcp",
+                "-d",
+                &src_cidr,
+                "--dport",
+                &port_s,
+                "-j",
+                "DNAT",
+                "--to-destination",
+                &dst,
+            ]) {
+                ok = false;
+                break;
+            }
+        }
+    }
     if ok {
         for r in v4_rules {
             let step = if r.is_direct {

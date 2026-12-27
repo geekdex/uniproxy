@@ -241,6 +241,7 @@ mod tests {
             mixed_enabled: false,
             dns_upstreams: vec!["198.51.100.53:53".into()],
             dns_fallback_upstreams: Some(vec!["223.5.5.5:53".into()]),
+            ip_redirects: vec![],
         };
         save_state_atomic(&path, &saved).unwrap();
         let loaded = load_saved_state(&path).unwrap();
@@ -329,6 +330,7 @@ mod tests {
             mixed_enabled: false,
             dns_upstreams: vec![],
             dns_fallback_upstreams: None,
+            ip_redirects: vec![],
         };
         save_state_atomic(&path, &saved).unwrap();
         let raw_json = fs::read_to_string(&path).unwrap();

@@ -45,12 +45,31 @@
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center;">
       <span class="muted" style="font-size:12px;">快速预设：</span>
       <button class="sec sm" onclick="addIpPreset('telegram')">+ Telegram</button>
+      <button class="sec sm" onclick="addIpPreset('google_overseas')">+ Google 海外IP</button>
     </div>
     <div class="muted" style="font-size:12px;margin-bottom:12px;">
       按序号从上到下 CIDR 位掩码匹配（支持 IPv4 / IPv6 网段及单 IP，规则常驻内存，建议保持少量精准网段）。命中后代理其 TCP 流量（UDP/443 QUIC 自动回落 TCP）；未命中或设为直连的流量 100% 走原厂硬件高速通道。
     </div>
     <div id="ig-list" class="list-cards"></div>
     <div id="ig-pager" class="pager-bar"></div>
+  </div>
+
+  <div class="card">
+    <div class="card-head">
+      <div class="card-title">🔀 显式 IP 转发（DNAT） <span class="badge" id="ir-count-badge">0</span></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <button class="sec" onclick="addIpRedirectRow()">+ 添加转发</button>
+        <button id="btn-save-ir" class="pri" onclick="saveIpRedirects()">💾 保存转发规则</button>
+      </div>
+    </div>
+    <div id="ir-dirty-warn" class="banner warn" style="display:none;">
+      <span>⚠️ 当前有未保存的 IP 转发规则修改，点击「保存转发规则」后生效。</span>
+      <button class="sm pri" onclick="saveIpRedirects()">立即保存</button>
+    </div>
+    <div class="muted" style="font-size:12px;margin-bottom:12px;">
+      默认为空，不隐式修改任何流量。仅在网关透明代理模式生效：将指定的源 IPv4 + TCP 端口显式 DNAT 转发到目标 IPv4（同端口），关闭透明代理或退出时自动清理。
+    </div>
+    <div id="ir-list"></div>
   </div>
 </section>
 {% endblock %}

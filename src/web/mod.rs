@@ -1,6 +1,9 @@
 mod templates;
 
-use crate::config::{DomainGroup, IpGroup, IpPreference, OutboundGroup, ProxyNode, Subscription};
+use crate::config::{
+    validate_and_normalize_ip_redirects, DomainGroup, IpGroup, IpPreference, IpRedirectRule,
+    OutboundGroup, ProxyNode, Subscription,
+};
 use crate::parser::{fetch_and_parse_subscription, parse_nodes_import, parse_subscription_content};
 use crate::protocol::{
     normalize_speedtest_target, test_node_latency_with_target_and_pref, test_node_target_latency,
@@ -122,6 +125,7 @@ async fn execute_target_latency_with_cancel(
 fn apply_tproxy_rules(state: &AppState) -> Result<(), String> {
     let v4_rules = state.ip_rules.tproxy_rules_v4();
     let v6_rules = state.ip_rules.tproxy_rules_v6();
+    let dnat_rules = state.get_ip_redirects();
     enable_tproxy(
         state.tproxy_lan_if(),
         state.dns_port,
@@ -129,6 +133,7 @@ fn apply_tproxy_rules(state: &AppState) -> Result<(), String> {
         state.tcp_v6_port,
         &v4_rules,
         &v6_rules,
+        &dnat_rules,
     )
 }
 
@@ -204,6 +209,7 @@ struct StatusResponse {
     ip_groups: Vec<IpGroup>,
     duplicate_cidrs: Vec<DuplicateCidr>,
     total_cidrs: usize,
+    ip_redirects: Vec<IpRedirectRule>,
     logs_capturing: bool,
     recent_conns: Vec<ConnRecord>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -398,6 +404,11 @@ fn build_dns_status_json(state: &AppState) -> String {
 #[derive(Deserialize)]
 struct UpdateIpGroupsReq {
     ip_groups: Vec<IpGroup>,
+}
+
+#[derive(Deserialize)]
+struct UpdateIpRedirectsReq {
+    ip_redirects: Vec<IpRedirectRule>,
 }
 
 #[derive(Deserialize)]
@@ -1040,6 +1051,7 @@ async fn handle_http(mut stream: TcpStream, state: Arc<AppState>) -> io::Result<
             let ip_groups = state.ip_rules.get_groups();
             let duplicate_cidrs = find_duplicate_cidrs(&ip_groups);
             let total_cidrs = state.ip_rules.total_cidrs();
+            let ip_redirects = state.get_ip_redirects();
             let (with_logs, log_limit, with_topo) = parse_status_query_params(raw_path);
             let network_topology = if with_topo {
                 let dns_info = state.dns_runtime.read().unwrap().clone();
@@ -1118,6 +1130,7 @@ async fn handle_http(mut stream: TcpStream, state: Arc<AppState>) -> io::Result<
                 ip_groups,
                 duplicate_cidrs,
                 total_cidrs,
+                ip_redirects,
                 logs_capturing,
                 recent_conns: recent,
                 network_topology,
@@ -1925,6 +1938,57 @@ async fn handle_http(mut stream: TcpStream, state: Arc<AppState>) -> io::Result<
                 let j = serde_json::json!({"ok": true, "duplicates": duplicates}).to_string();
                 write_response(&mut stream, "200 OK", "application/json", j.as_bytes()).await
             }
+            Err(e) => {
+                let j = serde_json::json!({"ok": false, "error": e.to_string()}).to_string();
+                write_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "application/json",
+                    j.as_bytes(),
+                )
+                .await
+            }
+        },
+        ("GET", "/api/ip-redirects") => {
+            let ip_redirects = state.get_ip_redirects();
+            let j = serde_json::json!({"ip_redirects": ip_redirects}).to_string();
+            write_response(&mut stream, "200 OK", "application/json", j.as_bytes()).await
+        }
+        ("POST", "/api/ip-redirects") => match serde_json::from_slice::<UpdateIpRedirectsReq>(body)
+        {
+            Ok(req) => match validate_and_normalize_ip_redirects(req.ip_redirects) {
+                Ok(normalized) => {
+                    state.set_ip_redirects(normalized);
+                    state.persist_state();
+                    if state.tproxy_enabled.load(Ordering::Relaxed) {
+                        if let Err(msg) = apply_tproxy_rules(&state) {
+                            let actual = is_tproxy_enabled(state.tproxy_lan_if());
+                            state.tproxy_enabled.store(actual, Ordering::Relaxed);
+                            let j = serde_json::json!({"ok": false, "error": msg, "tproxy_enabled": actual}).to_string();
+                            return write_response(
+                                &mut stream,
+                                "500 Internal Server Error",
+                                "application/json",
+                                j.as_bytes(),
+                            )
+                            .await;
+                        }
+                    }
+                    let saved = state.get_ip_redirects();
+                    let j = serde_json::json!({"ok": true, "ip_redirects": saved}).to_string();
+                    write_response(&mut stream, "200 OK", "application/json", j.as_bytes()).await
+                }
+                Err(msg) => {
+                    let j = serde_json::json!({"ok": false, "error": msg}).to_string();
+                    write_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        "application/json",
+                        j.as_bytes(),
+                    )
+                    .await
+                }
+            },
             Err(e) => {
                 let j = serde_json::json!({"ok": false, "error": e.to_string()}).to_string();
                 write_response(
