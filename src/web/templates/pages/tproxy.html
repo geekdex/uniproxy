@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}透明代理 - uniproxy 路由代理控制台{% endblock %}
+
+{% block content %}
+<section id="tab-tproxy" class="view active">
+  <div class="card">
+    <div class="card-head">
+      <div class="card-title">🛡️ 透明代理策略 <span class="badge" id="tp-policy-badge">默认全屋</span></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <button class="sec" onclick="probeFirewallCaps()">检测系统模块</button>
+        <button class="sec" id="btn-scan-lan" onclick="loadLanClientsForWhitelist()">扫描在线设备</button>
+        <button id="btn-save-tp" class="pri" onclick="saveTproxyPolicy()">💾 保存策略</button>
+      </div>
+    </div>
+    <div id="tp-dirty-warn" class="banner warn" style="display:none;">
+      <span>⚠️ 当前有未保存的透明代理策略修改，点击「保存策略」后生效。</span>
+      <button class="sm pri" onclick="saveTproxyPolicy()">立即保存</button>
+    </div>
+    <div id="tp-status-warn" class="banner warn" style="display:none;"></div>
+    <div id="tp-caps-info" class="banner info" style="display:none;font-size:12px;"></div>
+    <div style="display:flex;flex-direction:column;gap:12px;">
+      <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;">
+        <input type="checkbox" id="tp-block-ipv6-dns" onchange="markTproxyPolicyDirty()" style="margin-top:3px;">
+        <span>
+          <b>拦截 IPv6 DNS（UDP/TCP 53）</b>
+          <span class="muted" style="display:block;font-size:12px;">开启透明代理时拒绝 IPv6 DNS 请求（TCP 使用 tcp-reset 立即回退），迫使双栈客户端走 IPv4 Fake-IP DNS；若设备缺少 ip6tables 或 REJECT 模块会自动提示。</span>
+        </span>
+      </label>
+      <label id="tp-wl-label" style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;">
+        <input type="checkbox" id="tp-wl-enabled" onchange="onTproxyWhitelistToggle()" style="margin-top:3px;">
+        <span>
+          <b>启用设备白名单（仅代理指定源 IPv4）</b><span class="badge warn" id="tp-wl-unavail-badge" style="display:none;margin-left:6px;vertical-align:middle;">仅网关模式可用</span>
+          <span class="muted" style="display:block;font-size:12px;">仅对下方白名单中的局域网设备生效，其他设备直接走原厂硬件转发/直连。开启后若列表为空，则不代理任何设备（防止误切全屋）。仅网关透明代理模式生效；IPv6 DNS 拦截将自动按 ARP 表 MAC 限定到白名单设备。</span>
+        </span>
+      </label>
+      <div id="tp-wl-mode-hint" class="banner info" style="display:none;margin:0;font-size:12px;"></div>
+      <div id="tp-wl-wrap" style="display:none;">
+        <div class="field" style="margin-bottom:8px;">
+          <label>白名单源 IPv4 / CIDR（每行一个，如 198.51.100.10 或 198.51.100.0/24）</label>
+          <textarea id="tp-wl-ips" rows="4" placeholder="198.51.100.10&#10;198.51.100.11" oninput="markTproxyPolicyDirty()"></textarea>
+        </div>
+        <div id="tp-lan-clients" style="font-size:12px;"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-head">
+      <div class="card-title">🔀 显式 IP 转发（DNAT） <span class="badge" id="ir-count-badge">0</span></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <button class="sec" onclick="addIpRedirectRow()">+ 添加转发</button>
+        <button id="btn-save-ir" class="pri" onclick="saveIpRedirects()">💾 保存转发规则</button>
+      </div>
+    </div>
+    <div id="ir-dirty-warn" class="banner warn" style="display:none;">
+      <span>⚠️ 当前有未保存的 IP 转发规则修改，点击「保存转发规则」后生效。</span>
+      <button class="sm pri" onclick="saveIpRedirects()">立即保存</button>
+    </div>
+    <div class="muted" style="font-size:12px;margin-bottom:12px;">
+      默认为空，不隐式修改任何流量。仅在网关透明代理模式生效：将指定的源 IPv4 + TCP 端口显式 DNAT 转发到目标 IPv4（同端口），关闭透明代理或退出时自动清理。
+    </div>
+    <div id="ir-list"></div>
+  </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script src="/assets/pages/tproxy.js?v={{ asset_version }}"></script>
+{% endblock %}

@@ -107,6 +107,15 @@ struct IpGroupsTemplate {
     release_time: &'static str,
 }
 
+#[derive(Template)]
+#[template(path = "pages/tproxy.html")]
+struct TproxyTemplate {
+    active_tab: &'static str,
+    asset_version: &'static str,
+    app_version: &'static str,
+    release_time: &'static str,
+}
+
 /// Returns whether the given request path corresponds to an authenticated UI page.
 pub fn is_page_route(path: &str) -> bool {
     matches!(
@@ -118,6 +127,7 @@ pub fn is_page_route(path: &str) -> bool {
             | "/outbound-groups"
             | "/domain-groups"
             | "/ip-groups"
+            | "/tproxy"
     )
 }
 
@@ -168,6 +178,13 @@ pub fn render_page(path: &str) -> Option<String> {
         .render(),
         "/ip-groups" => IpGroupsTemplate {
             active_tab: "ip-groups",
+            asset_version: ASSET_VERSION,
+            app_version,
+            release_time,
+        }
+        .render(),
+        "/tproxy" => TproxyTemplate {
+            active_tab: "tproxy",
             asset_version: ASSET_VERSION,
             app_version,
             release_time,
@@ -224,6 +241,10 @@ pub fn lookup_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
             "application/javascript; charset=utf-8",
             include_bytes!("assets/pages/ip_groups.js"),
         )),
+        "/assets/pages/tproxy.js" => Some((
+            "application/javascript; charset=utf-8",
+            include_bytes!("assets/pages/tproxy.js"),
+        )),
         _ => None,
     }
 }
@@ -242,6 +263,7 @@ mod tests {
         assert!(is_page_route("/outbound-groups"));
         assert!(is_page_route("/domain-groups"));
         assert!(is_page_route("/ip-groups"));
+        assert!(is_page_route("/tproxy"));
         assert!(!is_page_route("/login"));
         assert!(!is_page_route("/api/status"));
         assert!(!is_page_route("/assets/app.css"));
@@ -292,6 +314,12 @@ mod tests {
                 "id=\"tab-ip-groups\"",
                 "/assets/pages/ip_groups.js",
                 "href=\"/ip-groups\"",
+            ),
+            (
+                "/tproxy",
+                "id=\"tab-tproxy\"",
+                "/assets/pages/tproxy.js",
+                "href=\"/tproxy\"",
             ),
         ];
 
@@ -476,6 +504,7 @@ mod tests {
             build_login_redirect("/domain-groups?foo=1"),
             "/login?next=/domain-groups"
         );
+        assert_eq!(build_login_redirect("/tproxy"), "/login?next=/tproxy");
         assert_eq!(build_login_redirect("/evil"), "/login");
     }
 
@@ -499,6 +528,7 @@ mod tests {
             "/assets/pages/outbound_groups.js",
             "/assets/pages/domain_groups.js",
             "/assets/pages/ip_groups.js",
+            "/assets/pages/tproxy.js",
         ] {
             let (ct, bytes) =
                 lookup_asset(js_path).unwrap_or_else(|| panic!("asset {} must exist", js_path));
@@ -566,18 +596,30 @@ mod tests {
         assert!(!ig_js.contains("STATE.ip_groups.push("));
         assert!(ig_js.contains("fallback: 'default'"));
         assert!(!ig_js.contains("fallback: 'direct'"));
-        assert!(ig_js.contains("tp-wl-label"));
-        assert!(ig_js.contains("tp-wl-unavail-badge"));
-        assert!(ig_js.contains("tp-wl-mode-hint"));
-        assert!(ig_js.contains("--lan-if"));
-        assert!(ig_js.contains("if (!cb || cb.disabled) return;"));
+        assert!(!ig_js.contains("renderTproxyPolicy"));
+        assert!(!ig_js.contains("renderIpRedirects"));
 
         let ig_html = render_page("/ip-groups").expect("ip-groups page");
         assert!(ig_html.contains("<option value=\"default\" selected>"));
-        assert!(ig_html.contains("id=\"tp-wl-label\""));
-        assert!(ig_html.contains("id=\"tp-wl-unavail-badge\""));
-        assert!(ig_html.contains("仅网关模式可用"));
-        assert!(ig_html.contains("id=\"tp-wl-mode-hint\""));
+        assert!(!ig_html.contains("id=\"tp-wl-enabled\""));
+        assert!(!ig_html.contains("id=\"ir-list\""));
+
+        let tp_js =
+            std::str::from_utf8(lookup_asset("/assets/pages/tproxy.js").unwrap().1).unwrap();
+        assert!(tp_js.contains("renderTproxyPolicy"));
+        assert!(tp_js.contains("renderIpRedirects"));
+        assert!(tp_js.contains("tp-wl-label"));
+        assert!(tp_js.contains("tp-wl-unavail-badge"));
+        assert!(tp_js.contains("tp-wl-mode-hint"));
+        assert!(tp_js.contains("--lan-if"));
+        assert!(tp_js.contains("if (!cb || cb.disabled) return;"));
+
+        let tp_html = render_page("/tproxy").expect("tproxy page");
+        assert!(tp_html.contains("id=\"tp-wl-label\""));
+        assert!(tp_html.contains("id=\"tp-wl-unavail-badge\""));
+        assert!(tp_html.contains("仅网关模式可用"));
+        assert!(tp_html.contains("id=\"tp-wl-mode-hint\""));
+        assert!(tp_html.contains("id=\"ir-list\""));
 
         let nodes_js =
             std::str::from_utf8(lookup_asset("/assets/pages/nodes.js").unwrap().1).unwrap();

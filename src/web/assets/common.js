@@ -622,7 +622,8 @@ function handleLegacyHashRedirect() {
     'nodes': '/nodes',
     'outbound-groups': '/outbound-groups',
     'domain-groups': '/domain-groups',
-    'ip-groups': '/ip-groups'
+    'ip-groups': '/ip-groups',
+    'tproxy': '/tproxy'
   };
   if (routes[raw]) {
     window.location.replace(routes[raw]);
