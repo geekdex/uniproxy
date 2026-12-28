@@ -827,14 +827,18 @@ function markTproxyPolicyDirty() {
 
 function onTproxyWhitelistToggle() {
   const cb = document.getElementById('tp-wl-enabled');
+  if (!cb || cb.disabled) return;
   const wrap = document.getElementById('tp-wl-wrap');
-  if (wrap) wrap.style.display = cb && cb.checked ? '' : 'none';
+  if (wrap) wrap.style.display = cb.checked ? '' : 'none';
   markTproxyPolicyDirty();
 }
 
 function renderTproxyPolicy(s) {
   const badge = document.getElementById('tp-policy-badge');
   const blockCb = document.getElementById('tp-block-ipv6-dns');
+  const wlLabel = document.getElementById('tp-wl-label');
+  const wlUnavailBadge = document.getElementById('tp-wl-unavail-badge');
+  const wlModeHint = document.getElementById('tp-wl-mode-hint');
   const wlCb = document.getElementById('tp-wl-enabled');
   const wlWrap = document.getElementById('tp-wl-wrap');
   const wlIps = document.getElementById('tp-wl-ips');
@@ -845,6 +849,22 @@ function renderTproxyPolicy(s) {
   const ips = Array.isArray(s.tproxy_whitelist) ? s.tproxy_whitelist : [];
   const isGateway = s.is_gateway_mode !== false;
   if (blockCb) blockCb.checked = blockV6;
+  if (wlLabel) {
+    wlLabel.style.opacity = isGateway ? '' : '0.6';
+    wlLabel.style.cursor = isGateway ? 'pointer' : 'not-allowed';
+    wlLabel.setAttribute('aria-disabled', isGateway ? 'false' : 'true');
+  }
+  if (wlUnavailBadge) {
+    wlUnavailBadge.style.display = isGateway ? 'none' : 'inline-flex';
+  }
+  if (wlModeHint) {
+    if (isGateway) {
+      wlModeHint.style.display = 'none';
+    } else {
+      wlModeHint.textContent = 'ℹ️ 当前为「本机 OUTPUT 模式」（仅代理本机流量），无需也不支持按局域网源 IP 过滤；仅在路由器/软路由等网关模式（PREROUTING，或通过 --lan-if 指定 LAN 口）下可用。';
+      wlModeHint.style.display = '';
+    }
+  }
   if (wlCb) {
     wlCb.checked = isGateway && wlEnabled;
     wlCb.disabled = !isGateway;
@@ -855,7 +875,11 @@ function renderTproxyPolicy(s) {
     wlIps.disabled = !isGateway;
   }
   const scanBtn = document.getElementById('btn-scan-lan');
-  if (scanBtn) scanBtn.disabled = !isGateway;
+  if (scanBtn) {
+    scanBtn.disabled = !isGateway;
+    scanBtn.style.display = isGateway ? '' : 'none';
+    scanBtn.title = isGateway ? '' : '仅网关透明代理模式可用';
+  }
   if (badge) {
     if (!isGateway) {
       badge.textContent = '本机 OUTPUT 模式';
@@ -956,12 +980,15 @@ async function loadLanClientsForWhitelist() {
 async function saveTproxyPolicy() {
   const blockCb = document.getElementById('tp-block-ipv6-dns');
   const wlCb = document.getElementById('tp-wl-enabled');
+  const isGateway = STATE.is_gateway_mode !== false;
   try {
     const res = await api('/api/tproxy-policy', {
       method: 'POST',
       body: JSON.stringify({
         block_ipv6_dns: Boolean(blockCb && blockCb.checked),
-        tproxy_whitelist_enabled: Boolean(wlCb && wlCb.checked),
+        tproxy_whitelist_enabled: isGateway
+          ? Boolean(wlCb && wlCb.checked)
+          : Boolean(STATE.tproxy_whitelist_enabled),
         tproxy_whitelist: parseWhitelistTextarea()
       })
     });

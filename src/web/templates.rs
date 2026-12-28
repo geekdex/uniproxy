@@ -566,9 +566,18 @@ mod tests {
         assert!(!ig_js.contains("STATE.ip_groups.push("));
         assert!(ig_js.contains("fallback: 'default'"));
         assert!(!ig_js.contains("fallback: 'direct'"));
+        assert!(ig_js.contains("tp-wl-label"));
+        assert!(ig_js.contains("tp-wl-unavail-badge"));
+        assert!(ig_js.contains("tp-wl-mode-hint"));
+        assert!(ig_js.contains("--lan-if"));
+        assert!(ig_js.contains("if (!cb || cb.disabled) return;"));
 
         let ig_html = render_page("/ip-groups").expect("ip-groups page");
         assert!(ig_html.contains("<option value=\"default\" selected>"));
+        assert!(ig_html.contains("id=\"tp-wl-label\""));
+        assert!(ig_html.contains("id=\"tp-wl-unavail-badge\""));
+        assert!(ig_html.contains("仅网关模式可用"));
+        assert!(ig_html.contains("id=\"tp-wl-mode-hint\""));
 
         let nodes_js =
             std::str::from_utf8(lookup_asset("/assets/pages/nodes.js").unwrap().1).unwrap();
