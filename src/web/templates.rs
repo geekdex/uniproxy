@@ -613,6 +613,13 @@ mod tests {
         assert!(tp_js.contains("tp-wl-mode-hint"));
         assert!(tp_js.contains("--lan-if"));
         assert!(tp_js.contains("if (!cb || cb.disabled) return;"));
+        assert!(tp_js.contains("openLanClientsModal"));
+        assert!(tp_js.contains("refreshLanClientsModal"));
+        assert!(tp_js.contains("renderLanClientsList"));
+        assert!(tp_js.contains("toggleLanClientSelect"));
+        assert!(tp_js.contains("lanClientsSelectFiltered"));
+        assert!(tp_js.contains("confirmAddLanClientsToWhitelist"));
+        assert!(!tp_js.contains("tp-lan-clients"));
 
         let tp_html = render_page("/tproxy").expect("tproxy page");
         assert!(tp_html.contains("id=\"tp-wl-label\""));
@@ -620,6 +627,16 @@ mod tests {
         assert!(tp_html.contains("仅网关模式可用"));
         assert!(tp_html.contains("id=\"tp-wl-mode-hint\""));
         assert!(tp_html.contains("id=\"ir-list\""));
+        assert!(tp_html.contains("onclick=\"openLanClientsModal()\""));
+        assert!(tp_html.contains("id=\"modal-lan-clients\""));
+        assert!(tp_html.contains("id=\"lc-kw-filter\""));
+        assert!(tp_html.contains("id=\"lc-list\""));
+        assert!(tp_html.contains("id=\"lc-confirm-btn\""));
+        assert!(!tp_html.contains("id=\"tp-lan-clients\""));
+
+        let app_css = std::str::from_utf8(lookup_asset("/assets/app.css").unwrap().1).unwrap();
+        assert!(app_css.contains(".lan-client-list"));
+        assert!(app_css.contains(".lan-client-item"));
 
         let nodes_js =
             std::str::from_utf8(lookup_asset("/assets/pages/nodes.js").unwrap().1).unwrap();

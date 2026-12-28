@@ -1,5 +1,10 @@
 let IP_REDIRECTS_DIRTY = false;
 let TP_POLICY_DIRTY = false;
+let LAN_CLIENTS_CACHE = [];
+let LAN_CLIENTS_SELECTED = new Set();
+let LAN_CLIENTS_LOADING = false;
+let LAN_CLIENTS_ERROR = '';
+let LAN_CLIENTS_REQ_SEQ = 0;
 
 function updateIrDirtyUI() {
   const warn = document.getElementById('ir-dirty-warn');
@@ -212,40 +217,182 @@ function parseWhitelistTextarea() {
     .filter(Boolean);
 }
 
-function addLanClientToWhitelist(ip) {
-  const el = document.getElementById('tp-wl-ips');
-  if (!el || !ip) return;
-  const list = parseWhitelistTextarea();
-  if (!list.includes(ip)) {
-    list.push(ip);
-    el.value = list.join('\n');
-    const cb = document.getElementById('tp-wl-enabled');
-    const wrap = document.getElementById('tp-wl-wrap');
-    if (cb && !cb.checked) cb.checked = true;
-    if (wrap) wrap.style.display = '';
-    markTproxyPolicyDirty();
+function parseWhitelistSet() {
+  return new Set(parseWhitelistTextarea());
+}
+
+function openLanClientsModal() {
+  if (STATE.is_gateway_mode === false) return;
+  LAN_CLIENTS_SELECTED = new Set();
+  LAN_CLIENTS_ERROR = '';
+  const kwEl = document.getElementById('lc-kw-filter');
+  if (kwEl) kwEl.value = '';
+  openModal('modal-lan-clients');
+  refreshLanClientsModal();
+}
+
+async function refreshLanClientsModal() {
+  const reqSeq = ++LAN_CLIENTS_REQ_SEQ;
+  LAN_CLIENTS_LOADING = true;
+  LAN_CLIENTS_ERROR = '';
+  const refreshBtn = document.getElementById('lc-refresh-btn');
+  if (refreshBtn) refreshBtn.disabled = true;
+  renderLanClientsList();
+  try {
+    const res = await api('/api/tproxy-policy');
+    if (reqSeq !== LAN_CLIENTS_REQ_SEQ) return;
+    const clients = res && Array.isArray(res.lan_clients) ? res.lan_clients : [];
+    LAN_CLIENTS_CACHE = clients
+      .filter(c => c && typeof c.ip === 'string' && c.ip.trim())
+      .map(c => ({ ip: c.ip.trim(), mac: typeof c.mac === 'string' ? c.mac.trim() : '' }));
+    const existing = parseWhitelistSet();
+    const available = new Set(LAN_CLIENTS_CACHE.map(c => c.ip));
+    for (const ip of Array.from(LAN_CLIENTS_SELECTED)) {
+      if (!available.has(ip) || existing.has(ip)) {
+        LAN_CLIENTS_SELECTED.delete(ip);
+      }
+    }
+  } catch (e) {
+    if (reqSeq !== LAN_CLIENTS_REQ_SEQ) return;
+    LAN_CLIENTS_CACHE = [];
+    LAN_CLIENTS_ERROR = e && e.message ? e.message : '扫描失败';
+  } finally {
+    if (reqSeq === LAN_CLIENTS_REQ_SEQ) {
+      LAN_CLIENTS_LOADING = false;
+      if (refreshBtn) refreshBtn.disabled = false;
+      renderLanClientsList();
+    }
   }
 }
 
-async function loadLanClientsForWhitelist() {
-  const box = document.getElementById('tp-lan-clients');
-  if (!box) return;
-  box.innerHTML = '<span class="muted">正在扫描 ARP 在线设备...</span>';
-  try {
-    const res = await api('/api/tproxy-policy');
-    const clients = res && Array.isArray(res.lan_clients) ? res.lan_clients : [];
-    if (!clients.length) {
-      box.innerHTML = '<span class="muted">未在 ARP 表中检测到在线 IPv4 设备。</span>';
-      return;
-    }
-    const wrap = document.getElementById('tp-wl-wrap');
-    if (wrap) wrap.style.display = '';
-    box.innerHTML = '<span class="muted">点击添加在线设备：</span> ' + clients.map(c =>
-      `<button type="button" class="sec sm" style="margin:2px 4px 2px 0;" onclick="addLanClientToWhitelist('${esc(c.ip)}')" title="MAC: ${esc(c.mac)}">+ ${esc(c.ip)}</button>`
-    ).join('');
-  } catch (e) {
-    box.innerHTML = `<span class="muted" style="color:var(--err-text,#dc2626);">扫描失败：${esc(e.message)}</span>`;
+function getFilteredLanClients() {
+  const kwEl = document.getElementById('lc-kw-filter');
+  const kw = kwEl ? kwEl.value.trim().toLowerCase() : '';
+  if (!kw) return LAN_CLIENTS_CACHE;
+  return LAN_CLIENTS_CACHE.filter(c =>
+    c.ip.toLowerCase().includes(kw) || (c.mac && c.mac.toLowerCase().includes(kw))
+  );
+}
+
+function updateLanClientsSelectionUI() {
+  const count = LAN_CLIENTS_SELECTED.size;
+  const badge = document.getElementById('lc-selected-badge');
+  const confirmBtn = document.getElementById('lc-confirm-btn');
+  if (badge) badge.textContent = `已选 ${count} 台`;
+  if (confirmBtn) {
+    confirmBtn.disabled = count === 0;
+    confirmBtn.textContent = count > 0 ? `+ 加入白名单 (${count})` : '+ 加入白名单';
   }
+}
+
+function renderLanClientsList() {
+  const listEl = document.getElementById('lc-list');
+  const infoEl = document.getElementById('lc-match-info');
+  if (!listEl) return;
+
+  const existing = parseWhitelistSet();
+  for (const ip of Array.from(LAN_CLIENTS_SELECTED)) {
+    if (existing.has(ip)) LAN_CLIENTS_SELECTED.delete(ip);
+  }
+  updateLanClientsSelectionUI();
+
+  if (LAN_CLIENTS_LOADING) {
+    if (infoEl) infoEl.textContent = '正在扫描...';
+    listEl.innerHTML = '<div class="lan-client-empty muted">正在扫描局域网 ARP 在线设备...</div>';
+    return;
+  }
+  if (LAN_CLIENTS_ERROR) {
+    if (infoEl) infoEl.textContent = '扫描失败';
+    listEl.innerHTML = `<div class="lan-client-empty" style="color:var(--err-text,#dc2626);">扫描失败：${esc(LAN_CLIENTS_ERROR)}</div>`;
+    return;
+  }
+  if (!LAN_CLIENTS_CACHE.length) {
+    if (infoEl) infoEl.textContent = '共 0 台';
+    listEl.innerHTML = '<div class="lan-client-empty muted">未在 ARP 表中检测到在线 IPv4 设备。</div>';
+    return;
+  }
+
+  const filtered = getFilteredLanClients();
+  const addedCount = LAN_CLIENTS_CACHE.filter(c => existing.has(c.ip)).length;
+  if (infoEl) {
+    const suffix = addedCount > 0 ? `（已在白名单 ${addedCount} 台）` : '';
+    infoEl.textContent = filtered.length === LAN_CLIENTS_CACHE.length
+      ? `共 ${LAN_CLIENTS_CACHE.length} 台${suffix}`
+      : `显示 ${filtered.length} / ${LAN_CLIENTS_CACHE.length} 台${suffix}`;
+  }
+
+  if (!filtered.length) {
+    listEl.innerHTML = '<div class="lan-client-empty muted">没有匹配的在线设备，请调整筛选条件。</div>';
+    return;
+  }
+
+  listEl.innerHTML = filtered.map(c => {
+    const isAdded = existing.has(c.ip);
+    const isChecked = !isAdded && LAN_CLIENTS_SELECTED.has(c.ip);
+    return `
+      <label class="check-item lan-client-item${isAdded ? ' is-added' : ''}">
+        <input type="checkbox" class="node-chk" data-ip="${esc(c.ip)}" ${isChecked ? 'checked' : ''} ${isAdded ? 'disabled' : ''} onchange="toggleLanClientSelect(this)">
+        <div class="lan-client-main">
+          <span class="lan-client-ip">${esc(c.ip)}</span>
+          ${c.mac ? `<span class="lan-client-mac">${esc(c.mac)}</span>` : ''}
+        </div>
+        ${isAdded ? '<span class="badge">已在白名单</span>' : ''}
+      </label>
+    `;
+  }).join('');
+}
+
+function toggleLanClientSelect(input) {
+  if (!input || input.disabled) return;
+  const ip = input.dataset ? input.dataset.ip : '';
+  if (!ip) return;
+  if (input.checked) LAN_CLIENTS_SELECTED.add(ip);
+  else LAN_CLIENTS_SELECTED.delete(ip);
+  updateLanClientsSelectionUI();
+}
+
+function lanClientsSelectFiltered(select) {
+  if (LAN_CLIENTS_LOADING) return;
+  const existing = parseWhitelistSet();
+  const filtered = getFilteredLanClients();
+  for (const c of filtered) {
+    if (existing.has(c.ip)) continue;
+    if (select) LAN_CLIENTS_SELECTED.add(c.ip);
+    else LAN_CLIENTS_SELECTED.delete(c.ip);
+  }
+  renderLanClientsList();
+}
+
+function lanClientsClearAll() {
+  if (!LAN_CLIENTS_SELECTED.size) return;
+  LAN_CLIENTS_SELECTED.clear();
+  renderLanClientsList();
+}
+
+function confirmAddLanClientsToWhitelist() {
+  const el = document.getElementById('tp-wl-ips');
+  if (!el || !LAN_CLIENTS_SELECTED.size) return;
+  const list = parseWhitelistTextarea();
+  const existing = new Set(list);
+  let added = 0;
+  for (const c of LAN_CLIENTS_CACHE) {
+    if (LAN_CLIENTS_SELECTED.has(c.ip) && !existing.has(c.ip)) {
+      list.push(c.ip);
+      existing.add(c.ip);
+      added++;
+    }
+  }
+  if (added > 0) {
+    el.value = list.join('\n');
+    const cb = document.getElementById('tp-wl-enabled');
+    const wrap = document.getElementById('tp-wl-wrap');
+    if (cb && !cb.disabled && !cb.checked) cb.checked = true;
+    if (wrap) wrap.style.display = '';
+    markTproxyPolicyDirty();
+    toast(`已加入 ${added} 台设备到白名单，请点击「保存策略」生效`);
+  }
+  LAN_CLIENTS_SELECTED.clear();
+  closeModal('modal-lan-clients');
 }
 
 async function saveTproxyPolicy() {

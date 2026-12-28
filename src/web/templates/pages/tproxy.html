@@ -8,7 +8,7 @@
       <div class="card-title">🛡️ 透明代理策略 <span class="badge" id="tp-policy-badge">默认全屋</span></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
         <button class="sec" onclick="probeFirewallCaps()">检测系统模块</button>
-        <button class="sec" id="btn-scan-lan" onclick="loadLanClientsForWhitelist()">扫描在线设备</button>
+        <button class="sec" id="btn-scan-lan" onclick="openLanClientsModal()">扫描在线设备</button>
         <button id="btn-save-tp" class="pri" onclick="saveTproxyPolicy()">💾 保存策略</button>
       </div>
     </div>
@@ -35,11 +35,10 @@
       </label>
       <div id="tp-wl-mode-hint" class="banner info" style="display:none;margin:0;font-size:12px;"></div>
       <div id="tp-wl-wrap" style="display:none;">
-        <div class="field" style="margin-bottom:8px;">
+        <div class="field" style="margin-bottom:0;">
           <label>白名单源 IPv4 / CIDR（每行一个，如 198.51.100.10 或 198.51.100.0/24）</label>
           <textarea id="tp-wl-ips" rows="4" placeholder="198.51.100.10&#10;198.51.100.11" oninput="markTproxyPolicyDirty()"></textarea>
         </div>
-        <div id="tp-lan-clients" style="font-size:12px;"></div>
       </div>
     </div>
   </div>
@@ -62,6 +61,39 @@
     <div id="ir-list"></div>
   </div>
 </section>
+{% endblock %}
+
+{% block modals %}
+<div id="modal-lan-clients" class="modal-mask">
+  <div class="modal" style="max-width:560px;">
+    <div class="modal-head">
+      <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+        <span>📡 扫描局域网在线设备</span>
+        <span class="badge pri" id="lc-selected-badge">已选 0 台</span>
+      </div>
+      <button type="button" class="sm sec" onclick="closeModal('modal-lan-clients')" aria-label="关闭">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="lan-client-toolbar">
+        <input type="text" id="lc-kw-filter" placeholder="按 IP 或 MAC 筛选..." oninput="renderLanClientsList()">
+        <button type="button" class="sec" id="lc-refresh-btn" onclick="refreshLanClientsModal()">🔄 重新扫描</button>
+      </div>
+      <div class="lan-client-actions">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="sm sec" onclick="lanClientsSelectFiltered(true)">全选当前</button>
+          <button type="button" class="sm sec" onclick="lanClientsSelectFiltered(false)">取消当前</button>
+          <button type="button" class="sm sec" onclick="lanClientsClearAll()">清空已选</button>
+        </div>
+        <span class="muted" id="lc-match-info" style="font-size:12px;"></span>
+      </div>
+      <div id="lc-list" class="check-list lan-client-list"></div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="sec" onclick="closeModal('modal-lan-clients')">取消</button>
+      <button type="button" class="pri" id="lc-confirm-btn" onclick="confirmAddLanClientsToWhitelist()" disabled>+ 加入白名单</button>
+    </div>
+  </div>
+</div>
 {% endblock %}
 
 {% block scripts %}

@@ -261,6 +261,23 @@ tbody tr:hover .copy-mini-btn,.copy-mini-btn:focus-visible{opacity:1;}
 .check-item{display:flex;align-items:center;gap:8px;font-size:13px;padding:4px 6px;border-radius:6px;}
 .check-item:hover{background:var(--hover-bg);}
 .check-item input{width:auto;}
+.lan-client-toolbar{display:flex;gap:8px;align-items:center;}
+.lan-client-toolbar input{flex:1;min-width:0;}
+.lan-client-toolbar button{flex-shrink:0;}
+.lan-client-actions{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;}
+.lan-client-list{max-height:min(50vh,360px);padding:6px;gap:4px;-webkit-overflow-scrolling:touch;}
+.lan-client-item{min-height:40px;padding:8px 10px;cursor:pointer;user-select:none;}
+.lan-client-item.is-added{opacity:.65;cursor:default;}
+.lan-client-item.is-added:hover{background:transparent;}
+.lan-client-main{display:flex;align-items:center;justify-content:space-between;gap:6px 12px;flex:1;min-width:0;flex-wrap:wrap;}
+.lan-client-ip{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-weight:600;font-size:13px;color:var(--text);}
+.lan-client-mac{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;color:var(--muted);}
+.lan-client-empty{padding:24px 12px;text-align:center;font-size:13px;}
+@media(max-width:520px){
+  .lan-client-toolbar{flex-wrap:wrap;}
+  .lan-client-toolbar input{flex:1 1 160px;}
+  .lan-client-main{flex-direction:column;align-items:flex-start;gap:2px;}
+}
 .preview-box{font-size:12px;background:var(--input-bg);border:1px solid var(--border);border-radius:8px;padding:8px;max-height:110px;overflow-y:auto;}
 
 .login-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:16px;position:relative;}
